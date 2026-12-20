@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+members = ["toybl-format", "host-tool"]
+exclude = ["bootloader"]
