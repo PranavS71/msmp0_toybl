@@ -118,6 +118,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom",
  "toybl-format",
+ "zeroize",
 ]
 
 [[package]]

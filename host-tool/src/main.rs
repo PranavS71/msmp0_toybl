@@ -1,10 +1,12 @@
 #![allow(non_snake_case)]
+mod sign;
 
 use ed25519_dalek::SigningKey;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroize;
 
 fn keyDir() -> PathBuf {
     // Rust doesn't understand "~", so build the path from $HOME
@@ -38,6 +40,11 @@ fn keygen() {
     let signingKey = SigningKey::from_bytes(&seed);
     let publicKey = signingKey.verifying_key().to_bytes();
 
+    // Both are saved now, so wipe our copies from memory.
+    // signingKey wipes itself when it goes out of scope.
+    seed.zeroize();
+    amkey.zeroize();
+
     print!("pub const PUBLIC_KEY: [u8; 32] = [");
     for byte in publicKey {
         print!("{:#04x}, ", byte);
@@ -48,6 +55,7 @@ fn keygen() {
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("keygen") => keygen(),
+        Some("sign") => sign::run(),
         _ => eprintln!("usage: host-tool keygen"),
     }
 }

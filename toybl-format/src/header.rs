@@ -53,6 +53,7 @@ impl Header {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -97,12 +98,7 @@ mod tests {
         b[6..8].copy_from_slice(&1024u16.to_le_bytes());
         assert_eq!(Header::parse(&b), Err(ParseError::BadEntryOffset));
     }
-
-    // Your turn: write these three the same way
-    // rejectsBadMagic         -> change bytes 0..4,  expect BadMagic
-    // rejectsBadFormatVersion -> change bytes 4..6,  expect BadFormatVersion
-    // rejectsImageIdEight     -> set bytes 8..12 to 8, expect BadImageId
-     
+    
     #[test]
     fn rejectsBadMagic() {
         let mut b = validBytes();

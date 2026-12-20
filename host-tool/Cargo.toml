@@ -7,3 +7,4 @@ edition = "2024"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.4"
 toybl-format = { version = "0.1.0", path = "../toybl-format" }
+zeroize = "1.9.2"
