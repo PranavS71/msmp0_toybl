@@ -91,11 +91,7 @@ pub fn findSpareSlot(flash: &impl Flash) -> Result<Option<usize>, SlotError> {
 }
 
 /// Write an image into a spare slot: erase, write the image, then the COMPLETE marker last.
-pub fn writeImage(
-    flash: &mut impl Flash,
-    slot: usize,
-    image: &[u8; IMAGE_SIZE],
-) -> Result<(), SlotError> {
+pub fn writeImage(flash: &mut impl Flash, slot: usize, image: &[u8; IMAGE_SIZE]) -> Result<(), SlotError> {
     let address = slotAddress(slot).ok_or(SlotError::InvalidSlot)?;
     if matches!(slotState(flash, slot)?, SlotState::Live { .. }) {
         return Err(SlotError::SlotInUse);

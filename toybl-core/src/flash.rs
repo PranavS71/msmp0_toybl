@@ -33,6 +33,7 @@ pub trait Flash {
 }
 
 /// SIZE bytes of fake flash starting at address `base`.
+#[derive(Clone)]
 pub struct MockFlash<const SIZE: usize> {
     base: u32,
     memory: [u8; SIZE],

@@ -6,3 +6,5 @@
 
 pub mod flash;
 pub mod slots;
+pub mod records;
+
