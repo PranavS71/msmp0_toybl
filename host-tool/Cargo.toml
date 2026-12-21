@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ascon-aead = "0.6.1"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.4"
 toybl-format = { version = "0.1.0", path = "../toybl-format" }
