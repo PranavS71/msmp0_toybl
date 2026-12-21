@@ -4,6 +4,7 @@ use toybl_format::{
     header::Header, CODE_SIZE, FORMAT_VERSION, HEADER_SIZE, IMAGE_SIZE, MAGIC, SIGNATURE_SIZE,
     SIGNED_SIZE, TAG_SIZE,
 };
+use toybl_verify::{deriveImageKey, verifyImage};
 use zeroize::Zeroize;
 
 use ascon_aead::{AsconAead128, AsconAead128Key, AsconAead128Nonce};
@@ -78,23 +79,6 @@ fn loadSecret<const N: usize>(name: &str) -> [u8; N] {
     key
 }
 
-/// Master key -> this image's key: the Ascon tag of an empty message.
-fn deriveImageKey(masterKey: &[u8; 16], header: &[u8; HEADER_SIZE]) -> [u8; 16] {
-    let cipher = AsconAead128::new(&AsconAead128Key::from(*masterKey));
-    let nonceBytes: [u8; 16] = header[16..32].try_into().unwrap();
-    let nonce = AsconAead128Nonce::from(nonceBytes);
-
-    let mut associatedData = [0u8; 12];
-    associatedData[..8].copy_from_slice(b"TYBL-KDF");
-    associatedData[8..].copy_from_slice(&header[8..12]); // imageId
-
-    let mut empty: [u8; 0] = [];
-    let tag = cipher
-        .encrypt_inout_detached(&nonce, &associatedData, (&mut empty[..]).into())
-        .expect("KDF failed");
-    tag.into()
-}
-
 /// Encrypt the code in place with the image key; returns the tag.
 fn encryptCode(imageKey: &[u8; 16], header: &[u8; HEADER_SIZE], code: &mut [u8; CODE_SIZE]) -> [u8; TAG_SIZE] {
     let cipher = AsconAead128::new(&AsconAead128Key::from(*imageKey));
@@ -111,31 +95,8 @@ fn encryptCode(imageKey: &[u8; 16], header: &[u8; HEADER_SIZE], code: &mut [u8; 
 fn signImage(signingKey: &[u8; 32], signed: &[u8; SIGNED_SIZE]) -> [u8; SIGNATURE_SIZE] {
     SigningKey::from_bytes(signingKey).sign(signed).to_bytes()
 }
-/*
-1. let mut code = ...                → code must be mut: it gets encrypted in place
-2. masterKey  = loadSecret::<16>("ascon-master.key")
-3. signingKey = loadSecret::<32>("signing.key")
-4. imageKey   = deriveImageKey(&masterKey, &header)
-5. tag        = encryptCode(&imageKey, &header, &mut code)
-6. image      = [0u8; IMAGE_SIZE]
-     image[0..32]      ← header
-     image[32..1056]   ← code (encrypted now)
-     image[1056..1072] ← tag
-7. signature  = signImage(&signingKey, image[..SIGNED_SIZE] as an array)
-     image[1072..1136] ← signature
-8. wipe masterKey, signingKey and imageKey with .zeroize()
-9. write the file and print "wrote 1136 bytes to ..."
 
-Hints
 
-- Choosing the key size: loadSecret::<16>(...) tells Rust which N to use. This syntax, ::<>, is called the turbofish.
-- Use constants for the positions, not 32 or 1056. For example, image[HEADER_SIZE..HEADER_SIZE + CODE_SIZE].
-- Passing the signed part as an array:
-let signed: &[u8; SIGNED_SIZE] = image[..SIGNED_SIZE].try_into().unwrap();
-- Wipe as soon as each key is done with. masterKey can be wiped right after deriveImageKey, so the most valuable key is in memory for as short a time as possible.
-- Add IMAGE_SIZE to your use toybl_format::{...} line.
-
-*/
 pub fn run() {
     // Read the arguments one at a time instead of collecting them.
     // skip(2) jumps over "host-tool" and "sign".
@@ -163,6 +124,7 @@ pub fn run() {
     let mut imageKey = deriveImageKey(&masterKey, &header);
     masterKey.zeroize(); // most valuable key: wipe it as soon as it's used
 
+    let originalCode = code; // to compare against after the self-check
     let tag = encryptCode(&imageKey, &header, &mut code);
     imageKey.zeroize();
 
@@ -174,12 +136,36 @@ pub fn run() {
     let mut signingKey = loadSecret::<32>("signing.key");
     let signed: &[u8; SIGNED_SIZE] = image[..SIGNED_SIZE].try_into().unwrap();
     let signature = signImage(&signingKey, signed);
+    let publicKey = SigningKey::from_bytes(&signingKey).verifying_key().to_bytes();
     signingKey.zeroize();
     image[SIGNED_SIZE..].copy_from_slice(&signature);
+
+    selfCheck(&image, &publicKey, version, &originalCode);
 
     // The image isn't secret, so a normal write is fine (and may replace an old one).
     std::fs::write(&outPath, image).expect("failed to write output file");
     println!("wrote {IMAGE_SIZE} bytes to {outPath}");
+}
+
+/// Check the image with the bootloader's own verification code before
+/// writing it: if this passes, the board's logic accepts it too.
+fn selfCheck(
+    image: &[u8; IMAGE_SIZE],
+    publicKey: &[u8; 32],
+    version: u32,
+    originalCode: &[u8; CODE_SIZE],
+) {
+    let mut masterKey = loadSecret::<16>("ascon-master.key");
+    let mut decrypted = [0u8; CODE_SIZE];
+    let result = verifyImage(image, publicKey, &masterKey, version, &mut decrypted);
+    masterKey.zeroize();
+
+    let matches = decrypted == *originalCode;
+    decrypted.zeroize();
+    if let Err(error) = result {
+        panic!("self-check failed: the bootloader would reject this image ({error:?})");
+    }
+    assert!(matches, "self-check failed: decrypted code doesn't match the original");
 }
 
 fn usage() -> ! {

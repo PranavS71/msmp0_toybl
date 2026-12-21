@@ -8,4 +8,5 @@ ascon-aead = "0.6.1"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.4"
 toybl-format = { version = "0.1.0", path = "../toybl-format" }
+toybl-verify = { version = "0.1.0", path = "../toybl-verify" }
 zeroize = "1.9.2"

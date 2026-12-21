@@ -1,0 +1,10 @@
+[package]
+name = "toybl-verify"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ascon-aead = { version = "0.6.1", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+toybl-format = { version = "0.1.0", path = "../toybl-format" }
+zeroize = { version = "1.9.2", default-features = false }

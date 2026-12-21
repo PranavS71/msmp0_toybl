@@ -164,6 +164,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom",
  "toybl-format",
+ "toybl-verify",
  "zeroize",
 ]
 
@@ -271,8 +272,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "toybl-core"
+version = "0.1.0"
+dependencies = [
+ "toybl-format",
+]
+
+[[package]]
 name = "toybl-format"
 version = "0.1.0"
+
+[[package]]
+name = "toybl-verify"
+version = "0.1.0"
+dependencies = [
+ "ascon-aead",
+ "ed25519-dalek",
+ "toybl-format",
+ "zeroize",
+]
 
 [[package]]
 name = "typenum"
