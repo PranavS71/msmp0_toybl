@@ -1,0 +1,21 @@
+[package]
+name = "bootloader"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+toybl-format = { path = "../toybl-format" }
+toybl-verify = { path = "../toybl-verify" }
+toybl-core = { path = "../toybl-core" }
+
+[profile.release]
+opt-level = "s"         # small code; bank 0 is only 128 KB
+lto = true              # optimise across all crates together
+codegen-units = 1       # better optimisation, slower build
+debug = true            # symbols stay on the PC only, never in the chip
+overflow-checks = true  # an integer overflow panics (and resets) instead of wrapping silently
+
+[profile.dev]
+opt-level = "s"
