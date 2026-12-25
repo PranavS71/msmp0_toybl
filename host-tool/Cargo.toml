@@ -7,6 +7,12 @@ edition = "2024"
 ascon-aead = "0.6.1"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.4"
+serialport = { version = "4.10.1", default-features = false }
 toybl-format = { version = "0.1.0", path = "../toybl-format" }
 toybl-verify = { version = "0.1.0", path = "../toybl-verify" }
 zeroize = "1.9.2"
+
+[dev-dependencies]
+# For the fake board in tests: real handleCommand on a fake flash, TEST_ONLY keys.
+toybl-core = { path = "../toybl-core" }
+toybl-verify = { path = "../toybl-verify", features = ["test-support"] }

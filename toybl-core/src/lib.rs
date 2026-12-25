@@ -10,4 +10,5 @@ pub mod slots;
 pub mod records;
 pub mod install;
 pub mod boot;
+pub mod commands;
 

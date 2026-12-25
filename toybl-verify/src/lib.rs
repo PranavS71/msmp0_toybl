@@ -13,6 +13,8 @@
 #![no_std]
 #![allow(non_snake_case)]
 
+pub mod harden;
+
 use ascon_aead::aead::{AeadInOut, KeyInit};
 use ascon_aead::{AsconAead128, AsconAead128Key, AsconAead128Nonce, AsconAead128Tag};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -28,6 +30,9 @@ pub enum VerifyError {
     BadSignature,
     OldVersion,
     BadTag,
+    /// Only from harden.rs: the two verification runs disagreed, which a
+    /// bad image can't cause. Treat as an attack (count it, slow down).
+    FaultDetected,
 }
 
 /// Master key -> this image's key: the Ascon tag of an empty message,

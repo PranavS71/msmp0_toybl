@@ -28,6 +28,9 @@ pub const MAX_FRAME: usize = FRAME_HEADER_SIZE + MAX_PAYLOAD + CRC_SIZE;
 /// List reply: for each of the 8 images, 1 byte present (0/1) + u32 version.
 pub const LIST_ENTRY_SIZE: usize = 5;
 pub const LIST_PAYLOAD_SIZE: usize = MAX_IMAGES as usize * LIST_ENTRY_SIZE; // 40
+/// Ping reply: "TYBL" + FORMAT_VERSION (u16 LE), so the host knows it's talking to us.
+pub const PING_MAGIC: [u8; 4] = *b"TYBL";
+pub const PING_PAYLOAD_SIZE: usize = 6;
 
 /// Host -> board.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
