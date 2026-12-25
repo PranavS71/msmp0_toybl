@@ -33,6 +33,8 @@ pub enum SlotError {
     /// Slot number 9 or above.
     InvalidSlot,
     SlotInUse,
+    /// The image read back from flash differs from what was written.
+    ReadbackMismatch,
     /// The flash itself failed (or, in tests, the power was cut).
     Flash(FlashError),
 }
@@ -90,7 +92,9 @@ pub fn findSpareSlot(flash: &impl Flash) -> Result<Option<usize>, SlotError> {
     Ok(None)
 }
 
-/// Write an image into a spare slot: erase, write the image, then the COMPLETE marker last.
+/// Write an image into a spare slot: erase, write the image, read it back,
+/// then the COMPLETE marker last. A copy that doesn't read back exactly
+/// never gets the marker, so it stays Free and is never used.
 pub fn writeImage(flash: &mut impl Flash, slot: usize, image: &[u8; IMAGE_SIZE]) -> Result<(), SlotError> {
     let address = slotAddress(slot).ok_or(SlotError::InvalidSlot)?;
     if matches!(slotState(flash, slot)?, SlotState::Live { .. }) {
@@ -100,14 +104,28 @@ pub fn writeImage(flash: &mut impl Flash, slot: usize, image: &[u8; IMAGE_SIZE])
     flash.erase(address)?;
     flash.erase(address + SECTOR_SIZE as u32)?;
     flash.write(address, image)?;
+
+    let mut readBack = [0u8; IMAGE_SIZE];
+    flash.read(address, &mut readBack)?;
+    if readBack != *image {
+        return Err(SlotError::ReadbackMismatch);
+    }
+
     flash.write(address + COMPLETE_OFFSET as u32, &COMPLETE_MARKER)?;
     Ok(())
 }
 
 /// Mark a slot as replaced: one 8-byte write, so it either happens or it doesn't.
+/// If an earlier attempt was cut mid-write, that word is neither erased nor
+/// the marker, and flash can't be written twice. Then erase the slot's second
+/// sector instead: that removes the COMPLETE marker, so the slot reads as
+/// Free, which is just as good as Retired.
 pub fn retireSlot(flash: &mut impl Flash, slot: usize) -> Result<(), SlotError> {
     let address = slotAddress(slot).ok_or(SlotError::InvalidSlot)?;
-    flash.write(address + RETIRED_OFFSET as u32, &RETIRED_MARKER)?;
+    match flash.write(address + RETIRED_OFFSET as u32, &RETIRED_MARKER) {
+        Err(FlashError::NotErased) => flash.erase(address + SECTOR_SIZE as u32)?,
+        other => other?,
+    }
     Ok(())
 }
 
@@ -260,5 +278,26 @@ mod tests {
             assert_eq!(readImage(&flash, slot), image(3, 3, 0x33));
         }
         assert_eq!(cuts, 5); // 2 erases + 2 writes + 1 retire
+    }
+
+    #[test]
+    fn tornRetireMarkerStillRetires() {
+        // A cut in the middle of the RETIRED write leaves junk there.
+        let mut flash = Mock::new(SLOTS_BASE);
+        writeImage(&mut flash, 0, &image(3, 1, 0xAA)).unwrap();
+        flash.write(SLOTS_BASE + RETIRED_OFFSET as u32, b"TBL\0\0\0\0\0").unwrap();
+        assert!(matches!(slotState(&flash, 0), Ok(SlotState::Live { .. })));
+        retireSlot(&mut flash, 0).unwrap();
+        assert!(!matches!(slotState(&flash, 0), Ok(SlotState::Live { .. })));
+    }
+
+    #[test]
+    fn completeMarkerOnlyAfterReadBack() {
+        // Cut right after the image write: no marker, so the slot is Free.
+        let mut flash = Mock::new(SLOTS_BASE);
+        flash.powerCutAfter(3); // erase, erase, image write; cut on the marker
+        assert!(writeImage(&mut flash, 0, &image(3, 1, 0xAA)).is_err());
+        flash.powerOn();
+        assert_eq!(slotState(&flash, 0), Ok(SlotState::Free));
     }
 }

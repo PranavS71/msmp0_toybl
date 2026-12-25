@@ -5,3 +5,8 @@ edition = "2024"
 
 [dependencies]
 toybl-format = { version = "0.1.0", path = "../toybl-format" }
+toybl-verify = { path = "../toybl-verify" }
+
+[dev-dependencies]
+# TEST_ONLY keys + image builder for the install/boot tests.
+toybl-verify = { path = "../toybl-verify", features = ["test-support"] }

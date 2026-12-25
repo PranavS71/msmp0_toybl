@@ -125,47 +125,69 @@ fn nonceOf(header: &[u8; HEADER_SIZE]) -> [u8; 16] {
     header[16..32].try_into().unwrap()
 }
 
-#[cfg(test)]
-mod tests {
+/// TEST_ONLY keys and an image builder for PC tests. Compiled only for this
+/// crate's tests, or for other crates' tests through the `test-support`
+/// feature (a dev-dependency). The bootloader never enables it, so these
+/// keys can never end up on the chip.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testSupport {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use toybl_format::{FORMAT_VERSION, MAGIC};
 
-    const SIGNING_KEY: [u8; 32] = [0x11; 32]; // TEST_ONLY
-    const MASTER_KEY: [u8; 16] = [0x22; 16]; // TEST_ONLY
-    const CODE: [u8; CODE_SIZE] = [0xAB; CODE_SIZE];
+    pub const TEST_SIGNING_KEY: [u8; 32] = [0x11; 32]; // TEST_ONLY
+    pub const TEST_MASTER_KEY: [u8; 16] = [0x22; 16]; // TEST_ONLY
 
-    fn publicKey() -> [u8; 32] {
-        SigningKey::from_bytes(&SIGNING_KEY).verifying_key().to_bytes()
+    pub fn testPublicKey() -> [u8; 32] {
+        SigningKey::from_bytes(&TEST_SIGNING_KEY).verifying_key().to_bytes()
     }
 
     /// Build a correct image the same way host-tool's sign does.
-    fn makeImage(version: u32) -> [u8; IMAGE_SIZE] {
+    pub fn makeImage(imageId: u32, version: u32, code: &[u8; CODE_SIZE]) -> [u8; IMAGE_SIZE] {
         let mut image = [0u8; IMAGE_SIZE];
         image[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         image[4..6].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
         image[6..8].copy_from_slice(&0u16.to_le_bytes());
-        image[8..12].copy_from_slice(&3u32.to_le_bytes());
+        image[8..12].copy_from_slice(&imageId.to_le_bytes());
         image[12..16].copy_from_slice(&version.to_le_bytes());
         image[16..32].copy_from_slice(&[0x5A; 16]);
+        image[16..20].copy_from_slice(&version.to_le_bytes()); // differing nonces
 
         let header: [u8; HEADER_SIZE] = image[..HEADER_SIZE].try_into().unwrap();
-        let imageKey = deriveImageKey(&MASTER_KEY, &header);
+        let imageKey = deriveImageKey(&TEST_MASTER_KEY, &header);
         let cipher = AsconAead128::new(&AsconAead128Key::from(imageKey));
-        let mut code = CODE;
+        let mut encrypted = *code;
         let tag = cipher
             .encrypt_inout_detached(
                 &AsconAead128Nonce::from(nonceOf(&header)),
                 &header,
-                (&mut code[..]).into(),
+                (&mut encrypted[..]).into(),
             )
             .unwrap();
-        image[HEADER_SIZE..HEADER_SIZE + CODE_SIZE].copy_from_slice(&code);
+        image[HEADER_SIZE..HEADER_SIZE + CODE_SIZE].copy_from_slice(&encrypted);
         image[HEADER_SIZE + CODE_SIZE..SIGNED_SIZE].copy_from_slice(&tag);
 
-        let signature = SigningKey::from_bytes(&SIGNING_KEY).sign(&image[..SIGNED_SIZE]);
+        let signature = SigningKey::from_bytes(&TEST_SIGNING_KEY).sign(&image[..SIGNED_SIZE]);
         image[SIGNED_SIZE..].copy_from_slice(&signature.to_bytes());
         image
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testSupport::*;
+    use super::*;
+    use ed25519_dalek::SigningKey;
+
+    const MASTER_KEY: [u8; 16] = TEST_MASTER_KEY;
+    const CODE: [u8; CODE_SIZE] = [0xAB; CODE_SIZE];
+
+    fn publicKey() -> [u8; 32] {
+        testPublicKey()
+    }
+
+    fn makeImage(version: u32) -> [u8; IMAGE_SIZE] {
+        super::testSupport::makeImage(3, version, &CODE)
     }
 
     fn check(

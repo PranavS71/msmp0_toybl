@@ -8,3 +8,7 @@ ascon-aead = { version = "0.6.1", default-features = false }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 toybl-format = { version = "0.1.0", path = "../toybl-format" }
 zeroize = { version = "1.9.2", default-features = false }
+
+[features]
+# TEST_ONLY keys + image builder, for other crates' tests. Never in the bootloader.
+test-support = []

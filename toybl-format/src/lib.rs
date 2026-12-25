@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 
 pub mod header;
+pub mod protocol;
 
 pub const MAGIC: u32 = 0x4C42_5954; // "TYBL" when stored little-endian
 pub const FORMAT_VERSION: u16 = 1;
