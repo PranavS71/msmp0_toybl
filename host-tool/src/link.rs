@@ -16,7 +16,9 @@
 //! the protocol's FrameError into LinkError thanks to the From impls below.
 
 use std::io::{Read, Write};
-use toybl_format::protocol::{FrameError, Status, MAX_PAYLOAD};
+use toybl_format::protocol::{
+    checkCrc, encodeFrame, parseStatusHeader, FrameError, Status, CRC_SIZE, FRAME_HEADER_SIZE, MAX_FRAME, MAX_PAYLOAD,
+};
 
 #[derive(Debug)]
 pub enum LinkError {
@@ -42,21 +44,23 @@ impl From<FrameError> for LinkError {
 
 /// Build one frame with encodeFrame and write all of it.
 pub fn sendFrame(port: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), LinkError> {
-    let mut frame = [0u8; 4 + MAX_PAYLOAD + 2];
-    let length = toybl_format::protocol::encodeFrame(kind, payload, &mut frame)?;
+    let mut frame = [0u8; MAX_FRAME];
+    let length = encodeFrame(kind, payload, &mut frame)?;
     port.write_all(&frame[..length])?;
+    port.flush()?;
     Ok(())
 }
 
 /// Read one reply frame; its payload goes into `payload`.
 pub fn readReply(port: &mut impl Read, payload: &mut [u8; MAX_PAYLOAD]) -> Result<(Status, usize), LinkError> {
-    let mut header = [0u8; 4];
+    let mut header = [0u8; FRAME_HEADER_SIZE];
     port.read_exact(&mut header)?;
-    let (status, length) = toybl_format::protocol::parseStatusHeader(&header)?;
-    if length > MAX_PAYLOAD {
-        return Err(LinkError::Frame(FrameError::BadLength));    
-    }
+    // Refuses a length above MAX_PAYLOAD before we read a single payload byte.
+    let (status, length) = parseStatusHeader(&header)?;
     port.read_exact(&mut payload[..length])?;
+    let mut crc = [0u8; CRC_SIZE];
+    port.read_exact(&mut crc)?;
+    checkCrc(&header, &payload[..length], &crc)?;
     Ok((status, length))
 }
 

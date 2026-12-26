@@ -19,59 +19,61 @@
 //! Why does the HOST check the reply length so strictly, when the board is
 //! "ours"? (Hint: what's on the other end of the cable during an attack?)
 
-use crate::link::LinkError;
+use crate::link::{readReply, sendFrame, LinkError};
 use std::io::{Read, Write};
-use toybl_format::protocol::Status;
+use toybl_format::protocol::{
+    decodeList, Command, Status, LIST_PAYLOAD_SIZE, MAX_PAYLOAD, PING_MAGIC, PING_PAYLOAD_SIZE,
+};
 use toybl_format::{IMAGE_SIZE, MAX_IMAGES};
+
+/// Send one command, read its reply. The buffer is MAX_PAYLOAD because
+/// readReply must have room for any length the header is allowed to claim.
+fn exchange(
+    port: &mut (impl Read + Write),
+    command: Command,
+    request: &[u8],
+    reply: &mut [u8; MAX_PAYLOAD],
+) -> Result<(Status, usize), LinkError> {
+    sendFrame(port, command as u8, request)?;
+    readReply(port, reply)
+}
 
 /// Returns the board's FORMAT_VERSION.
 pub fn ping(port: &mut (impl Read + Write)) -> Result<u16, LinkError> {
-    let mut payload = [0u8; toybl_format::protocol::PING_PAYLOAD_SIZE];
-    sendFrame(port, toybl_format::protocol::Command::Ping as u8, &[])?;
-    let (status, length) = readReply(port, &mut payload)?;
-    if status != Status::Ok || length != toybl_format::protocol::PING_PAYLOAD_SIZE {
+    let mut reply = [0u8; MAX_PAYLOAD];
+    let (status, length) = exchange(port, Command::Ping, &[], &mut reply)?;
+    if status != Status::Ok || length != PING_PAYLOAD_SIZE || reply[..4] != PING_MAGIC {
         return Err(LinkError::UnexpectedReply);
     }
-    Ok(u16::from_be_bytes([payload[0], payload[1]]))
+    Ok(u16::from_le_bytes([reply[4], reply[5]]))
 }
 
 /// Returns the installed version of each image ID, None if empty.
 pub fn list(port: &mut (impl Read + Write)) -> Result<[Option<u32>; MAX_IMAGES as usize], LinkError> {
-    let mut payload = [0u8; toybl_format::protocol::LIST_PAYLOAD_SIZE];
-    sendFrame(port, toybl_format::protocol::Command::List as u8, &[])?;
-    let (status, length) = readReply(port, &mut payload)?;
-    if status != Status::Ok || length != toybl_format::protocol::LIST_PAYLOAD_SIZE {
+    let mut reply = [0u8; MAX_PAYLOAD];
+    let (status, length) = exchange(port, Command::List, &[], &mut reply)?;
+    if status != Status::Ok || length != LIST_PAYLOAD_SIZE {
         return Err(LinkError::UnexpectedReply);
     }
-    let mut versions = [None; MAX_IMAGES as usize];
-    for i in 0..MAX_IMAGES as usize {
-        let offset = i * 4;
-        let version_bytes = &payload[offset..offset + 4];
-        let version = u32::from_be_bytes([version_bytes[0], version_bytes[1], version_bytes[2], version_bytes[3]]);
-        if version != 0 {
-            versions[i] = Some(version);
-        }
-    }
-    Ok(versions)
+    let listBytes: &[u8; LIST_PAYLOAD_SIZE] = reply[..LIST_PAYLOAD_SIZE].try_into().unwrap();
+    Ok(decodeList(listBytes))
 }
 
 /// Returns the board's verdict on the image.
 pub fn upload(port: &mut (impl Read + Write), image: &[u8; IMAGE_SIZE]) -> Result<Status, LinkError> {
-    let mut payload = [0u8; toybl_format::protocol::UPLOAD_PAYLOAD_SIZE];
-    sendFrame(port, toybl_format::protocol::Command::Upload as u8, image)?;
-    let (status, length) = readReply(port, &mut payload)?;
-    if status != Status::Ok || length != toybl_format::protocol::UPLOAD_PAYLOAD_SIZE {
-        return Err(LinkError::UnexpectedReply);
-    }
-    Ok(status)
+    verdict(port, Command::Upload, image)
 }
 
 /// Returns Ok if the image is now running, else why not.
 pub fn run(port: &mut (impl Read + Write), imageId: u8) -> Result<Status, LinkError> {
-    let mut payload = [0u8; toybl_format::protocol::RUN_PAYLOAD_SIZE];
-    sendFrame(port, toybl_format::protocol::Command::Run as u8, &[imageId])?;
-    let (status, length) = readReply(port, &mut payload)?;
-    if status != Status::Ok || length != toybl_format::protocol::RUN_PAYLOAD_SIZE {
+    verdict(port, Command::Run, &[imageId])
+}
+
+/// Upload and Run: any status is a real answer, but the reply carries no payload.
+fn verdict(port: &mut (impl Read + Write), command: Command, request: &[u8]) -> Result<Status, LinkError> {
+    let mut reply = [0u8; MAX_PAYLOAD];
+    let (status, length) = exchange(port, command, request, &mut reply)?;
+    if length != 0 {
         return Err(LinkError::UnexpectedReply);
     }
     Ok(status)
