@@ -42,12 +42,22 @@ impl From<FrameError> for LinkError {
 
 /// Build one frame with encodeFrame and write all of it.
 pub fn sendFrame(port: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), LinkError> {
-    todo!()
+    let mut frame = [0u8; 4 + MAX_PAYLOAD + 2];
+    let length = toybl_format::protocol::encodeFrame(kind, payload, &mut frame)?;
+    port.write_all(&frame[..length])?;
+    Ok(())
 }
 
 /// Read one reply frame; its payload goes into `payload`.
 pub fn readReply(port: &mut impl Read, payload: &mut [u8; MAX_PAYLOAD]) -> Result<(Status, usize), LinkError> {
-    todo!()
+    let mut header = [0u8; 4];
+    port.read_exact(&mut header)?;
+    let (status, length) = toybl_format::protocol::parseStatusHeader(&header)?;
+    if length > MAX_PAYLOAD {
+        return Err(LinkError::Frame(FrameError::BadLength));    
+    }
+    port.read_exact(&mut payload[..length])?;
+    Ok((status, length))
 }
 
 #[cfg(test)]

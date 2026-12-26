@@ -22,6 +22,7 @@ use crate::flash::Flash;
 use crate::records::{raiseFloor, readFloor};
 use crate::slots::{findSpareSlot, newestSlot, retireSlot, slotState, writeImage, SlotError, SlotState, SLOT_COUNT};
 use toybl_format::header::Header;
+use toybl_format::protocol::Status;
 use toybl_format::{HEADER_SIZE, IMAGE_SIZE, MAX_IMAGES};
 use toybl_verify::VerifyError;
 
@@ -35,7 +36,19 @@ pub enum InstallError {
 }
 
 // TODO: From<SlotError> and From<RecordError> for InstallError, so `?` works.
-// TODO: From<InstallError> for toybl_format::protocol::Status (what the host is told).
+
+/// What the host is told when an install fails.
+impl From<InstallError> for Status {
+    fn from(error: InstallError) -> Self {
+        match error {
+            InstallError::BadFormat => Status::BadFormat,
+            InstallError::OldVersion => Status::OldVersion,
+            InstallError::Rejected => Status::Rejected,
+            InstallError::NoFreeSlot => Status::NoFreeSlot,
+            InstallError::FlashFailed => Status::FlashFailed,
+        }
+    }
+}
 
 /// Verify and store an uploaded image. `verify(image, minVersion)` does the
 /// full crypto check (the board passes a hardened one, tests a plain one).

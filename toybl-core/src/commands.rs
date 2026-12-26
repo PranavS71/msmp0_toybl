@@ -34,11 +34,14 @@
 //!   protocol.rs encodeList, PING_MAGIC, PING_PAYLOAD_SIZE, Command, Status
 //!   flash.rs    Flash::read (to read a slot's 1136 bytes)
 
-use crate::boot::BootTarget;
+use crate::boot::{findBootable, BootTarget};
 use crate::flash::Flash;
+use crate::install::installImage;
+use crate::records::setActive;
+use crate::slots::{newestSlot, slotAddress, slotState, SlotState};
 use toybl_format::header::Header;
-use toybl_format::protocol::{Command, Status, MAX_PAYLOAD};
-use toybl_format::IMAGE_SIZE;
+use toybl_format::protocol::{encodeList, Command, Status, LIST_PAYLOAD_SIZE, MAX_PAYLOAD, PING_MAGIC, PING_PAYLOAD_SIZE};
+use toybl_format::{FORMAT_VERSION, IMAGE_SIZE, MAX_IMAGES};
 use toybl_verify::VerifyError;
 
 /// What the UART loop sends back, and what it does afterwards.
@@ -51,6 +54,13 @@ pub struct Reply {
     pub launch: Option<BootTarget>,
 }
 
+impl Reply {
+    /// A reply with no payload and no launch: most replies are just a status.
+    fn just(status: Status) -> Self {
+        Reply { status, length: 0, launch: None }
+    }
+}
+
 /// `verify(image, minVersion)`: the board passes its hardened verify, which
 /// also decrypts the code into the image's RAM ready for launch.
 pub fn handleCommand(
@@ -60,7 +70,69 @@ pub fn handleCommand(
     reply: &mut [u8; MAX_PAYLOAD],
     verify: impl FnOnce(&[u8; IMAGE_SIZE], u32) -> Result<Header, VerifyError>,
 ) -> Reply {
-    todo!()
+    if payload.len() != command.payloadLength() {
+        return Reply::just(Status::BadLength);
+    }
+
+    match command {
+        Command::Ping => {
+            reply[..4].copy_from_slice(&PING_MAGIC);
+            reply[4..PING_PAYLOAD_SIZE].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+            Reply { status: Status::Ok, length: PING_PAYLOAD_SIZE, launch: None }
+        }
+        Command::List => {
+            let mut versions = [None; MAX_IMAGES as usize];
+            for imageId in 0..MAX_IMAGES {
+                versions[imageId as usize] = newestVersion(flash, imageId);
+            }
+            reply[..LIST_PAYLOAD_SIZE].copy_from_slice(&encodeList(&versions));
+            Reply { status: Status::Ok, length: LIST_PAYLOAD_SIZE, launch: None }
+        }
+        Command::Upload => {
+            // Length was checked above, so this can't fail.
+            let image: &[u8; IMAGE_SIZE] = payload.try_into().unwrap();
+            match installImage(flash, image, verify) {
+                Ok(_) => Reply::just(Status::Ok),
+                Err(error) => Reply::just(error.into()),
+            }
+        }
+        Command::Run => {
+            let imageId = u32::from(payload[0]);
+            if imageId >= MAX_IMAGES {
+                return Reply::just(Status::BadFormat);
+            }
+            let Some(target) = findBootable(flash, imageId) else {
+                return Reply::just(Status::NoImage);
+            };
+            let Some(address) = slotAddress(target.slot) else {
+                return Reply::just(Status::FlashFailed);
+            };
+            let mut image = [0u8; IMAGE_SIZE];
+            if flash.read(address, &mut image).is_err() {
+                return Reply::just(Status::FlashFailed);
+            }
+            match verify(&image, target.minVersion) {
+                // Cross-check: the signed header must name the image we were asked for.
+                Ok(header) if header.imageId == imageId => {
+                    if setActive(flash, Some(imageId)).is_err() {
+                        return Reply::just(Status::FlashFailed);
+                    }
+                    Reply { status: Status::Ok, length: 0, launch: Some(target) }
+                }
+                _ => Reply::just(Status::Rejected),
+            }
+        }
+    }
+}
+
+/// The version of the newest Live copy of `imageId`, or None if there isn't
+/// one (or flash can't be read; List is informational, so we don't fail it).
+fn newestVersion(flash: &impl Flash, imageId: u32) -> Option<u32> {
+    let slot = newestSlot(flash, imageId).ok()??;
+    match slotState(flash, slot) {
+        Ok(SlotState::Live { version, .. }) => Some(version),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

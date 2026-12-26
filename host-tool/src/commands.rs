@@ -26,22 +26,55 @@ use toybl_format::{IMAGE_SIZE, MAX_IMAGES};
 
 /// Returns the board's FORMAT_VERSION.
 pub fn ping(port: &mut (impl Read + Write)) -> Result<u16, LinkError> {
-    todo!()
+    let mut payload = [0u8; toybl_format::protocol::PING_PAYLOAD_SIZE];
+    sendFrame(port, toybl_format::protocol::Command::Ping as u8, &[])?;
+    let (status, length) = readReply(port, &mut payload)?;
+    if status != Status::Ok || length != toybl_format::protocol::PING_PAYLOAD_SIZE {
+        return Err(LinkError::UnexpectedReply);
+    }
+    Ok(u16::from_be_bytes([payload[0], payload[1]]))
 }
 
 /// Returns the installed version of each image ID, None if empty.
 pub fn list(port: &mut (impl Read + Write)) -> Result<[Option<u32>; MAX_IMAGES as usize], LinkError> {
-    todo!()
+    let mut payload = [0u8; toybl_format::protocol::LIST_PAYLOAD_SIZE];
+    sendFrame(port, toybl_format::protocol::Command::List as u8, &[])?;
+    let (status, length) = readReply(port, &mut payload)?;
+    if status != Status::Ok || length != toybl_format::protocol::LIST_PAYLOAD_SIZE {
+        return Err(LinkError::UnexpectedReply);
+    }
+    let mut versions = [None; MAX_IMAGES as usize];
+    for i in 0..MAX_IMAGES as usize {
+        let offset = i * 4;
+        let version_bytes = &payload[offset..offset + 4];
+        let version = u32::from_be_bytes([version_bytes[0], version_bytes[1], version_bytes[2], version_bytes[3]]);
+        if version != 0 {
+            versions[i] = Some(version);
+        }
+    }
+    Ok(versions)
 }
 
 /// Returns the board's verdict on the image.
 pub fn upload(port: &mut (impl Read + Write), image: &[u8; IMAGE_SIZE]) -> Result<Status, LinkError> {
-    todo!()
+    let mut payload = [0u8; toybl_format::protocol::UPLOAD_PAYLOAD_SIZE];
+    sendFrame(port, toybl_format::protocol::Command::Upload as u8, image)?;
+    let (status, length) = readReply(port, &mut payload)?;
+    if status != Status::Ok || length != toybl_format::protocol::UPLOAD_PAYLOAD_SIZE {
+        return Err(LinkError::UnexpectedReply);
+    }
+    Ok(status)
 }
 
 /// Returns Ok if the image is now running, else why not.
 pub fn run(port: &mut (impl Read + Write), imageId: u8) -> Result<Status, LinkError> {
-    todo!()
+    let mut payload = [0u8; toybl_format::protocol::RUN_PAYLOAD_SIZE];
+    sendFrame(port, toybl_format::protocol::Command::Run as u8, &[imageId])?;
+    let (status, length) = readReply(port, &mut payload)?;
+    if status != Status::Ok || length != toybl_format::protocol::RUN_PAYLOAD_SIZE {
+        return Err(LinkError::UnexpectedReply);
+    }
+    Ok(status)
 }
 
 #[cfg(test)]
