@@ -1,14 +1,8 @@
-//! Image verification, shared by the bootloader and host-tool.
+//! Image verification, shared by the bootloader and host-tool so the two
+//! can never disagree. Glitch hardening is in harden.rs.
 //!
-//! The same code checks images on the PC (right after signing) and on the
-//! board (on upload and at every boot), so the two can never disagree.
-//! Glitch hardening (double checks, random delays) lives in the bootloader,
-//! which wraps these functions.
-//!
-//! KNOWN GAP: ascon-aead 0.6.1 can't wipe its own key copy without `std`
-//! (its `zeroize` feature doesn't build alone). We wipe our copies; the
-//! cipher's internal copy stays on the stack until overwritten. The board
-//! will use the masked Ascon core instead, so this only matters until then.
+//! Known gap: ascon-aead 0.6.1 can't wipe its internal key copy without `std`.
+//! We wipe our own copies; the board will use a masked Ascon core instead.
 
 #![no_std]
 #![allow(non_snake_case)]
@@ -52,18 +46,8 @@ pub fn deriveImageKey(masterKey: &[u8; 16], header: &[u8; HEADER_SIZE]) -> [u8; 
     tag.into()
 }
 
-/// Check an image and decrypt its code into `code`.
-///
-/// Steps, in this order:
-/// 1. header format
-/// 2. Ed25519 signature over bytes 0-1071 (before the secret key is touched)
-/// 3. version >= minVersion
-/// 4. derive the image key, decrypt, check the Ascon tag
-///
-/// `minVersion` is the version floor when booting. For an upload, pass
-/// floor + 1, so the same version can't be installed twice.
-///
-/// On any error, `code` is left wiped: decrypted bytes never escape a failure.
+/// Check an image and decrypt its code into `code`; on any error `code` is wiped.
+/// For uploads pass floor + 1 as `minVersion` so the same version can't be reinstalled.
 pub fn verifyImage(
     image: &[u8; IMAGE_SIZE],
     publicKey: &[u8; 32],
@@ -76,6 +60,8 @@ pub fn verifyImage(
     let headerBytes: &[u8; HEADER_SIZE] = image[..HEADER_SIZE].try_into().unwrap();
     let header = Header::parse(headerBytes).map_err(VerifyError::BadFormat)?;
 
+    // Signature before decryption, so an attacker can't feed chosen
+    // ciphertexts to the cipher (DFA).
     checkSignature(image, publicKey)?;
 
     if header.version < minVersion {
@@ -130,10 +116,8 @@ fn nonceOf(header: &[u8; HEADER_SIZE]) -> [u8; 16] {
     header[16..32].try_into().unwrap()
 }
 
-/// TEST_ONLY keys and an image builder for PC tests. Compiled only for this
-/// crate's tests, or for other crates' tests through the `test-support`
-/// feature (a dev-dependency). The bootloader never enables it, so these
-/// keys can never end up on the chip.
+/// TEST_ONLY keys and an image builder, behind the `test-support` feature.
+/// The bootloader never enables it, so these keys never reach the chip.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testSupport {
     use super::*;

@@ -1,26 +1,9 @@
-//! What to do at reset. Pure logic: the board code supplies the reset cause
-//! and the button state, then does the hardened verify and the jump itself.
-//!
-//! The rules (from the task):
+//! What to do at reset. Pure logic: the board supplies the reset cause and
+//! button state, then does the hardened verify and the jump. Rules:
 //!   power-on (incl. right after flashing)  -> bootloader mode
 //!   button held at reset                   -> bootloader mode
 //!   reset while an image was running       -> run that image again
 //!   anything unclear or broken             -> bootloader mode (fail safe)
-//!
-//! YOUR JOB: write findBootable and bootDecision. Write install.rs first:
-//! these tests use install(). Check: `cargo test -p toybl-core boot`.
-//!
-//! Things to decide and be able to explain:
-//!   - How many paths lead to Run? (Aim for exactly one.)
-//!   - A flash read fails while deciding. Which way must that go, and why?
-//!   - Hold button + reset gets you to bootloader mode. Then a plain reset:
-//!     should it stay in bootloader mode or jump back into the image?
-//!     What must bootDecision write to flash to make that happen?
-//!   - Why does bootDecision only decide, and not verify or jump itself?
-//!
-//! Tools you already have:
-//!   records.rs: readActive, setActive, readFloor
-//!   slots.rs:   newestSlot, slotState
 
 use crate::flash::Flash;
 use crate::records::{readActive, readFloor, setActive};

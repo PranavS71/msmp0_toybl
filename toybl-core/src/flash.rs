@@ -18,8 +18,7 @@ pub enum FlashError {
     NotErased,
     /// MockFlash only: simulated power loss.
     PowerCut,
-    /// Real chip only: the flash controller reported failure, or what was
-    /// read back after an erase/write isn't what should be there.
+    /// Real chip only: the controller reported failure, or read-back didn't match.
     CommandFailed,
 }
 
@@ -70,8 +69,8 @@ impl<const SIZE: usize> MockFlash<SIZE> {
         self.operationsLeft = None;
     }
 
-    /// Turn `address` + `length` into an index range in `memory`,
-    /// or OutOfRange. checked_* stops address + length wrapping around.
+    /// Index range in `memory` for `address` + `length`, or OutOfRange.
+    /// checked_* stops the sum wrapping around.
     fn range(&self, address: u32, length: usize) -> Result<core::ops::Range<usize>, FlashError> {
         let start = address.checked_sub(self.base).ok_or(FlashError::OutOfRange)? as usize;
         let end = start.checked_add(length).ok_or(FlashError::OutOfRange)?;
@@ -125,8 +124,8 @@ impl<const SIZE: usize> Flash for MockFlash<SIZE> {
 
     /// If the power is cut: only the first half of the 8-byte words get written.
     fn write(&mut self, address: u32, data: &[u8]) -> Result<(), FlashError> {
-        // Check the request fully first, so a bad one fails with its real
-        // error and doesn't use up a planned power cut.
+        // Validate first, so a bad request fails with its real error and
+        // doesn't use up a planned power cut.
         if data.is_empty() || data.len() % WORD_SIZE != 0 || address as usize % WORD_SIZE != 0 {
             return Err(FlashError::Misaligned);
         }
@@ -150,7 +149,7 @@ mod tests {
     use super::*;
 
     const BASE: u32 = 0x2_0000;
-    type Mock = MockFlash<{ 4 * SECTOR_SIZE }>; // 4 sectors is plenty for tests
+    type Mock = MockFlash<{ 4 * SECTOR_SIZE }>;
 
     fn readByte(flash: &Mock, address: u32) -> u8 {
         let mut b = [0u8; 1];

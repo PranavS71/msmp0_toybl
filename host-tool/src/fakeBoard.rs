@@ -1,10 +1,7 @@
 //! TEST ONLY: stands in for the board at the other end of the serial cable.
-//!
-//! Bytes written to it are collected into a frame; when a whole frame has
-//! arrived it's handled exactly like the bootloader will: parseCommandHeader,
-//! checkCrc, then the real toybl-core handleCommand on a MockFlash with the
-//! TEST_ONLY keys. The reply frame is then waiting to be read.
-//! No launching: a Run that would launch just records the image ID.
+//! A received frame goes through parseCommandHeader, checkCrc and the real
+//! toybl-core handleCommand on a MockFlash with the TEST_ONLY keys.
+//! A Run that would launch just records the image ID.
 
 use std::io::{self, ErrorKind, Read, Write};
 use toybl_core::commands::handleCommand;

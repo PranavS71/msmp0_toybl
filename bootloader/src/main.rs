@@ -1,15 +1,8 @@
-//! toybl: the bootloader's main flow on the MSPM0L2228.
+//! toybl main flow on the MSPM0L2228.
 //!
-//!   reset
-//!     -> board, TRNG, flash, UART up
-//!     -> bootDecision (toybl-core): warm reset with an active image and no
-//!        button?  verify it again (hardened) and launch it
-//!     -> otherwise, or if that image no longer verifies: bootloader mode,
-//!        serving commands over UART forever (handleCommand, toybl-core)
-//!     -> a successful Run command launches the image it verified
-//!
-//! All the decisions live in toybl-core and toybl-verify, tested on the PC.
-//! This file only connects them to the hardware.
+//! Warm reset with an active image and no button: re-verify and launch it.
+//! Otherwise: bootloader mode, serving UART commands until a Run launches.
+//! The decisions live in toybl-core/toybl-verify; this wires them to hardware.
 
 #![no_std]
 #![no_main]
@@ -57,8 +50,7 @@ fn main() -> ! {
         if let Some(entryOffset) = loadForLaunch(&flash, &target, &mut trng) {
             launch::launch(entryOffset);
         }
-        // The remembered image no longer verifies (damaged, or an attack):
-        // forget it, so the next reset doesn't try it again.
+        // Image no longer verifies: forget it so the next reset won't retry.
         let _ = setActive(&mut flash, None);
     }
 
@@ -68,14 +60,12 @@ fn main() -> ! {
 
 /// The full hardened verification, decrypting into the image's RAM.
 fn verifyIntoImageRam(trng: &mut Trng, image: &[u8; IMAGE_SIZE], minVersion: u32) -> Result<Header, VerifyError> {
-    // SAFETY: the only place imageCode() is taken; the borrow ends when
-    // verifyHardened returns.
+    // SAFETY: the only caller of imageCode(); the borrow ends with verifyHardened.
     let code = unsafe { launch::imageCode() };
     verifyHardened(image, &keys::PUBLIC_KEY, &keys::MASTER_KEY, minVersion, code, &mut || trng.randomDelay())
 }
 
-/// Warm-reset path: read the remembered image, verify it, and return its
-/// entry point if it may run.
+/// Warm-reset path: verify the remembered image and return its entry point.
 fn loadForLaunch(flash: &BankOneFlash, target: &BootTarget, trng: &mut Trng) -> Option<u16> {
     let address = slotAddress(target.slot)?;
     let mut image = [0u8; IMAGE_SIZE];
@@ -90,8 +80,7 @@ fn loadForLaunch(flash: &BankOneFlash, target: &BootTarget, trng: &mut Trng) -> 
     }
 }
 
-/// Bootloader mode: one command in, one reply out, forever, until a Run
-/// launches an image.
+/// Bootloader mode: one command, one reply, until a Run launches an image.
 fn commandLoop(uart: &mut Uart, flash: &mut BankOneFlash, trng: &mut Trng) -> ! {
     let mut frame = [0u8; MAX_FRAME];
     let mut reply = [0u8; MAX_PAYLOAD];
@@ -106,8 +95,7 @@ fn commandLoop(uart: &mut Uart, flash: &mut BankOneFlash, trng: &mut Trng) -> ! 
         };
         let payload = &frame[FRAME_HEADER_SIZE..FRAME_HEADER_SIZE + length];
 
-        // handleCommand's verify returns the Header; keep its entry point
-        // for the launch. Only a verify that passed sets it.
+        // Only a passing verify sets the entry point used by the launch.
         let mut entryOffset = None;
         let result = handleCommand(flash, command, payload, &mut reply, |image, minVersion| {
             let verdict = verifyIntoImageRam(trng, image, minVersion);
@@ -123,8 +111,7 @@ fn commandLoop(uart: &mut Uart, flash: &mut BankOneFlash, trng: &mut Trng) -> ! 
                 uart.flush(); // let the Ok reply finish sending first
                 launch::launch(entryOffset);
             }
-            // An Upload also decrypted code into the image RAM; don't leave
-            // plaintext lying there.
+            // Upload also decrypts into image RAM; don't leave plaintext there.
             _ => launch::wipeImageRam(),
         }
     }
@@ -132,13 +119,11 @@ fn commandLoop(uart: &mut Uart, flash: &mut BankOneFlash, trng: &mut Trng) -> ! 
 
 /// Read one command frame. Errors come back as the Status to reply with.
 fn receiveCommand(uart: &mut Uart, frame: &mut [u8; MAX_FRAME]) -> Result<(Command, usize), Status> {
-    // Wait as long as it takes for a sync byte; skip anything else.
     while uart.readByte(None) != Ok(SYNC) {}
 
     let mut header = [SYNC; FRAME_HEADER_SIZE];
     uart.readExact(&mut header[1..]).map_err(|_| Status::BadFrame)?;
-    // Command and length are checked BEFORE reading the payload: a frame
-    // claiming 60000 bytes is refused here, from 4 bytes.
+    // Length is checked before reading the payload, so oversized frames fail early.
     let (command, length) = parseCommandHeader(&header)?;
 
     let payload = &mut frame[FRAME_HEADER_SIZE..FRAME_HEADER_SIZE + length];
@@ -151,25 +136,19 @@ fn receiveCommand(uart: &mut Uart, frame: &mut [u8; MAX_FRAME]) -> Result<(Comma
 
 fn sendReply(uart: &mut Uart, status: Status, payload: &[u8]) {
     let mut out = [0u8; MAX_FRAME];
-    // payload is at most MAX_PAYLOAD (handleCommand's buffer), so this
-    // can't fail; if it ever did, sending nothing is the safe answer.
+    // Can't fail (payload <= MAX_PAYLOAD); if it did, sending nothing is safe.
     if let Ok(length) = encodeFrame(status as u8, payload, &mut out) {
         uart.write(&out[..length]);
     }
 }
 
-/// Something is wrong that we can't safely continue from: reset. The next
-/// boot starts from scratch with nothing trusted from before.
+/// Unrecoverable state: reset and start from scratch.
 pub fn fatal() -> ! {
     cortex_m::peripheral::SCB::sys_reset()
 }
 
-/// Any fault: an image touching memory the MPU doesn't give it (e.g. trying
-/// to read the keys), a bad jump, or a glitch knocking the bootloader off
-/// course. Runs privileged, on the bootloader's own stack.
-///
-/// Wipe the decrypted code and forget the active image, then reset: a
-/// faulting image drops back to bootloader mode instead of looping.
+/// Any fault (MPU violation by the image, bad jump, glitch). Runs privileged.
+/// Wipe image RAM and forget the active image so a faulting image can't loop.
 #[exception]
 unsafe fn HardFault(_frame: &ExceptionFrame) -> ! {
     launch::wipeImageRam();
@@ -177,15 +156,13 @@ unsafe fn HardFault(_frame: &ExceptionFrame) -> ! {
     fatal()
 }
 
-/// NMI: on this chip mainly an uncorrectable flash ECC error, e.g. in the
-/// bootloader's own code. Nothing to save; reset.
+/// NMI: mainly an uncorrectable flash ECC error. Reset.
 #[exception]
 unsafe fn NonMaskableInt() {
     fatal()
 }
 
-/// No interrupts are enabled, so this should never run. If it does,
-/// something enabled one: reset.
+/// No interrupts are enabled, so this should never run.
 #[exception]
 unsafe fn DefaultHandler(_irq: i16) {
     fatal()
@@ -193,6 +170,6 @@ unsafe fn DefaultHandler(_irq: i16) {
 
 #[panic_handler]
 fn onPanic(_info: &core::panic::PanicInfo) -> ! {
-    // Never print _info: it would tell an attacker where we failed.
+    // Never print _info: it tells an attacker where we failed.
     fatal()
 }

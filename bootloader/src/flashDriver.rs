@@ -1,32 +1,15 @@
-//! The real Flash (toybl-core's trait) on the L2228's flash controller, for
-//! the storage area in bank 1 only. Command sequence from TI's DriverLib
-//! (dl_flashctl.c): clear status -> unprotect sector -> set command type,
-//! address, data -> execute -> poll STATCMD.
-//!
-//! Safety rules built in:
-//!   - Only STORAGE_START..STORAGE_END (slots + record logs) can be read,
-//!     erased or written. Bank 0 (the bootloader and its keys) and NONMAIN
-//!     are out of range, whatever address a bug or a glitch produces.
-//!   - Flash stays write-protected except for one sector group during one
-//!     command; the controller re-protects everything after every command.
-//!   - Every erase and write is read back and checked.
-//!
-//! Reads use the *uncorrected* alias (0x00400000 + address). A word torn by
-//! a power cut has a broken ECC code, and a normal read of it raises an NMI.
-//! The bootloader would then reset every time it looked at that slot: a
-//! boot loop. The raw alias never faults; a torn word just reads as garbage,
-//! which our formats already catch (signature + tag on images, a 16-bit
-//! check on records, exact 8-byte markers).
-//!
-//! Bank 1 can be erased/written while the CPU runs from bank 0, so none of
-//! this has to run from RAM (TI's single-bank parts need that).
+//! toybl-core's Flash trait on the FLASHCTL, bank 1 storage area only.
+//! Command sequence from TI's dl_flashctl.c. Bank 0 and NONMAIN are out of
+//! range; one sector group is unprotected per command; everything is read back.
+//! Reads use the uncorrected alias so a torn word reads as garbage (caught by
+//! the formats) instead of raising an ECC NMI and causing a boot loop.
+//! Bank 1 can be programmed while running from bank 0, so nothing runs from RAM.
 
 use crate::mmio::Reg;
 use toybl_core::flash::{Flash, FlashError, ERASED, SECTOR_SIZE, WORD_SIZE};
 use toybl_core::slots::SLOTS_BASE;
 
-/// The storage area: 9 slots of 2 kB, then the floor log and the active log
-/// (2 sectors each). See slots.rs and records.rs.
+/// 9 slots of 2 kB, then the floor log and the active log (2 sectors each).
 pub const STORAGE_START: u32 = SLOTS_BASE; // 0x20000, first sector of bank 1
 pub const STORAGE_END: u32 = 0x2_5800;
 
@@ -59,10 +42,8 @@ const STAT_PASS: u32 = 0x2;
 const STAT_IN_PROGRESS: u32 = 0x4;
 const PROTECT_ALL: u32 = 0xFFFF_FFFF;
 
-// The whole storage area is in the first 32 sectors of bank 1, which only
-// CMDWEPROTB bits 0-3 control (bank 0's first 32 sectors use CMDWEPROTA,
-// and bank 0's others use bits 4-15). So unprotecting a storage sector can
-// never unprotect the bootloader.
+// Storage fits in bank 1's first 32 sectors (CMDWEPROTB bits 0-3), so
+// unprotecting it can never unprotect the bootloader in bank 0.
 const _: () = assert!((STORAGE_END - 1) / SECTOR % SECTORS_PER_BANK < 32);
 const _: () = assert!(STORAGE_START / SECTOR == SECTORS_PER_BANK);
 
@@ -94,8 +75,7 @@ fn checkRange(address: u32, length: usize) -> Result<(), FlashError> {
 }
 
 fn rawByte(address: u32) -> u8 {
-    // SAFETY: callers have range-checked `address` into the storage area,
-    // and the uncorrected alias maps all of main flash.
+    // SAFETY: callers range-check `address`; the alias maps all of main flash.
     unsafe { core::ptr::read_volatile((UNCORRECTED_ALIAS + address) as *const u8) }
 }
 
@@ -112,7 +92,7 @@ fn unprotect(address: u32) {
 
 /// Run one flash command and wait for it. `data` is set for a program.
 fn runCommand(commandType: u32, address: u32, data: Option<[u32; 2]>) -> Result<(), FlashError> {
-    // Clear the previous command's status (this also re-protects everything).
+    // Clearing status also re-protects everything.
     reg(CMDTYPE).write(COMMAND_CLEAR_STATUS);
     reg(CMDEXEC).write(EXECUTE);
     while reg(STATCMD).read() & STAT_IN_PROGRESS != 0 {}
@@ -161,8 +141,7 @@ impl Flash for BankOneFlash {
         if address % WORD_SIZE as u32 != 0 || data.len() % WORD_SIZE != 0 {
             return Err(FlashError::Misaligned);
         }
-        // Same rule as MockFlash: refuse before writing anything if any
-        // target byte isn't erased (retireSlot relies on this).
+        // Refuse if any target byte isn't erased, like MockFlash (retireSlot relies on this).
         if !isErased(address, data.len()) {
             return Err(FlashError::NotErased);
         }
@@ -171,8 +150,7 @@ impl Flash for BankOneFlash {
             let high = u32::from_le_bytes([word[4], word[5], word[6], word[7]]);
             runCommand(COMMAND_PROGRAM | SIZE_ONE_WORD, wordAddress, Some([low, high]))?;
         }
-        // Read everything back: a write that "passed" but stored something
-        // else (weak cell, glitch during programming) is a failure.
+        // Read back: a write that "passed" but stored something else is a failure.
         if !(address..).zip(data).all(|(a, &expected)| rawByte(a) == expected) {
             return Err(FlashError::CommandFailed);
         }

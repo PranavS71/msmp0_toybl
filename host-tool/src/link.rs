@@ -1,19 +1,5 @@
 //! Sending frames to the board and reading its replies, over anything that
 //! reads and writes bytes: the real serial port, or a fake in tests.
-//!
-//! YOUR JOB: write sendFrame and readReply. Check: `cargo test -p host-tool link`.
-//!
-//! readReply, step by step:
-//!   1. read exactly 4 bytes (the frame header)
-//!   2. parseStatusHeader -> status and payload length
-//!      (the length is checked BEFORE reading on: never trust the other side)
-//!   3. read exactly `length` payload bytes into `payload`
-//!   4. read the 2 CRC bytes, checkCrc
-//!   5. return (status, length)
-//!
-//! Hint: std::io::Read::read_exact reads exactly N bytes or fails, and
-//! Write::write_all writes all of a buffer. `?` turns their io::Error and
-//! the protocol's FrameError into LinkError thanks to the From impls below.
 
 use std::io::{Read, Write};
 use toybl_format::protocol::{
@@ -30,7 +16,6 @@ pub enum LinkError {
     UnexpectedReply,
 }
 
-/// What main prints when talking to the board fails.
 impl std::fmt::Display for LinkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -56,7 +41,7 @@ impl From<FrameError> for LinkError {
     }
 }
 
-/// Build one frame with encodeFrame and write all of it.
+/// Encode one frame and write all of it.
 pub fn sendFrame(port: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), LinkError> {
     let mut frame = [0u8; MAX_FRAME];
     let length = encodeFrame(kind, payload, &mut frame)?;
@@ -69,7 +54,7 @@ pub fn sendFrame(port: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), 
 pub fn readReply(port: &mut impl Read, payload: &mut [u8; MAX_PAYLOAD]) -> Result<(Status, usize), LinkError> {
     let mut header = [0u8; FRAME_HEADER_SIZE];
     port.read_exact(&mut header)?;
-    // Refuses a length above MAX_PAYLOAD before we read a single payload byte.
+    // The length is checked before any payload byte is read: never trust the other end.
     let (status, length) = parseStatusHeader(&header)?;
     port.read_exact(&mut payload[..length])?;
     let mut crc = [0u8; CRC_SIZE];

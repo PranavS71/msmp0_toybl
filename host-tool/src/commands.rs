@@ -1,23 +1,8 @@
 //! The host side of each command: send one request, read one reply, and
 //! turn it into something main can print.
 //!
-//! YOUR JOB: write ping, list, upload, run. Check: `cargo test -p host-tool`.
-//! The tests talk to a fake board (fakeBoard.rs) that runs the real
-//! toybl-core handleCommand on a fake flash, so they pass once both your
-//! handleCommand and these work: a full PC-to-board round trip, no board.
-//!
-//! Each one:
-//!   1. sendFrame(port, Command::X as u8, payload)
-//!   2. readReply(port, &mut buffer)
-//!   3. check the reply:
-//!        ping, list: status must be Ok and length exactly PING_PAYLOAD_SIZE /
-//!                    LIST_PAYLOAD_SIZE, else LinkError::UnexpectedReply
-//!                    (ping also checks the first 4 bytes are PING_MAGIC)
-//!        upload, run: any status is a valid answer: return it, main prints it;
-//!                    but a payload (length != 0) is UnexpectedReply
-//!
-//! Why does the HOST check the reply length so strictly, when the board is
-//! "ours"? (Hint: what's on the other end of the cable during an attack?)
+//! Replies are checked strictly because during an attack the other end of
+//! the cable may not be our board.
 
 use crate::link::{readReply, sendFrame, LinkError};
 use std::io::{Read, Write};
@@ -26,8 +11,7 @@ use toybl_format::protocol::{
 };
 use toybl_format::{IMAGE_SIZE, MAX_IMAGES};
 
-/// Send one command, read its reply. The buffer is MAX_PAYLOAD because
-/// readReply must have room for any length the header is allowed to claim.
+/// Send one command, read its reply. The buffer is MAX_PAYLOAD to fit any length the header may claim.
 fn exchange(
     port: &mut (impl Read + Write),
     command: Command,

@@ -1,30 +1,10 @@
-//! Handing the CPU to a verified image, so that it can only touch what it's
-//! been given.
-//!
-//! Before the jump:
-//!   1. The decrypted code is already in IMAGE_CODE (verify wrote it there).
-//!   2. The image's stack is wiped.
-//!   3. The MPU is set up. With PRIVDEFENA, privileged code (the bootloader,
-//!      fault handlers) still sees the whole memory map, but unprivileged
-//!      code may touch ONLY these regions; anything else is a fault:
-//!        0  image code   0x20206000  1 KB  read + execute (not writable)
-//!        1  image stack  0x20207000  4 KB  read + write, never execute
-//!        2  GPIOA+GPIOB  0x400A0000 16 KB  read + write, never execute
-//!        3  UART0        0x40108000  8 KB  read + write, never execute
-//!      Not reachable from the image: bank 0 (bootloader code, both keys),
-//!      bank 1 (other images), the bootloader's RAM, FLASHCTL, SYSCTL,
-//!      the TRNG, the MPU and SCB (always privileged-only on Cortex-M).
-//!   4. Switch to the image stack (PSP) and unprivileged mode (nPRIV) in
-//!      one go, clear every register, jump to the entry point.
-//!
-//! Unprivileged code can't undo any of this: writing CONTROL to get
-//! privilege back is ignored, CPSID is ignored, the MPU registers fault. The
-//! only way out is a reset, which comes back to the bootloader. GPIO and
-//! UART are given so test images can blink the LED and print; they can't
-//! reach anything secret.
-//!
-//! If the image faults (e.g. it tries to read the keys), the HardFault
-//! handler runs, privileged, in the bootloader (see main.rs).
+//! Hand the CPU to a verified image, unprivileged on PSP, confined by the MPU.
+//! With PRIVDEFENA the bootloader keeps the full map; the image reaches only:
+//!   0  image code   0x20206000  1 KB  read + execute
+//!   1  image stack  0x20207000  4 KB  read + write, XN
+//!   2  GPIOA+GPIOB  0x400A0000 16 KB  read + write, XN
+//!   3  UART0        0x40108000  8 KB  read + write, XN
+//! Flash (keys, other images), bootloader RAM, FLASHCTL, SYSCTL, TRNG, MPU: unreachable.
 
 use crate::mmio::Reg;
 use core::hint::black_box;
@@ -45,7 +25,6 @@ const CTRL_ENABLE: u32 = 1 << 0;
 const CTRL_PRIVDEFENA: u32 = 1 << 2; // privileged code keeps the default map
 const RBAR_VALID: u32 = 1 << 4; // "also select region number bits 3:0"
 
-// RASR fields.
 const RASR_ENABLE: u32 = 1;
 const fn rasrSize(bytes: usize) -> u32 {
     // Region size is 2^(SIZE+1) bytes.
@@ -85,11 +64,9 @@ fn reg(address: usize) -> Reg {
 /// The image's code area, for verify to decrypt into.
 ///
 /// # Safety
-/// Don't hold two of these at once. The bootloader is single-threaded with
-/// no interrupts, and every caller drops it before calling again.
+/// Don't hold two of these at once.
 pub unsafe fn imageCode() -> &'static mut [u8; CODE_SIZE] {
-    // SAFETY: memory.x keeps IMAGE out of the linker's RAM region, so no
-    // Rust variable lives here; the caller guarantees exclusivity.
+    // SAFETY: memory.x keeps IMAGE out of Rust's RAM; the caller ensures exclusivity.
     unsafe { &mut *(IMAGE_CODE as *mut [u8; CODE_SIZE]) }
 }
 
@@ -100,8 +77,7 @@ fn wipe(address: usize, length: usize) {
     }
 }
 
-/// Wipe the decrypted code and the image stack. After an upload (verify
-/// decrypted the code into IMAGE_CODE) and whenever a launch doesn't happen.
+/// Wipe the decrypted code and the image stack.
 pub fn wipeImageRam() {
     wipe(IMAGE_CODE, CODE_SIZE);
     wipe(IMAGE_STACK, IMAGE_STACK_SIZE);
@@ -110,10 +86,8 @@ pub fn wipeImageRam() {
 /// Jump into the verified image. Never returns.
 pub fn launch(entryOffset: u16) -> ! {
     let entryOffset = usize::from(entryOffset);
-    // Header::parse already refused a bad entry point. Check again, here,
-    // right before it's used: a glitch between the two would otherwise send
-    // the CPU somewhere we didn't choose. black_box keeps the compiler from
-    // deleting this as "already checked".
+    // Re-check right before the jump against glitches; black_box stops the
+    // compiler removing it as already checked.
     if black_box(entryOffset) >= CODE_SIZE || black_box(entryOffset) % 2 != 0 {
         crate::fatal();
     }
@@ -126,7 +100,6 @@ pub fn launch(entryOffset: u16) -> ! {
         reg(MPU_RASR).write(region.attributes | RASR_ENABLE);
     }
     reg(MPU_CTRL).write(CTRL_ENABLE | CTRL_PRIVDEFENA);
-    // The MPU settings must be in force before the next instruction runs.
     cortex_m::asm::dsb();
     cortex_m::asm::isb();
 
@@ -134,18 +107,14 @@ pub fn launch(entryOffset: u16) -> ! {
     let entry = (IMAGE_CODE + entryOffset) as u32 | 1;
     let stackTop = IMAGE_STACK_TOP as u32;
 
-    // SAFETY: the image was verified and decrypted into IMAGE_CODE, the MPU
-    // confines it, and this never returns, so no Rust code runs on the
-    // image's stack or without privilege.
+    // SAFETY: verified image, MPU confined, never returns to Rust.
     unsafe {
         core::arch::asm!(
             "msr psp, r0",       // image stack pointer
             "movs r0, #3",       // CONTROL: SPSEL=1 (use PSP), nPRIV=1 (unprivileged)
             "msr control, r0",
             "isb",               // the new CONTROL takes effect here
-            // Leave the image nothing of ours: every register but the
-            // entry address (r1) is zeroed. LR = 0, so if the image
-            // returns, it faults instead of jumping into the bootloader.
+            // Zero all but r1; LR = 0 so a returning image faults.
             "movs r0, #0",
             "movs r2, #0",
             "movs r3, #0",

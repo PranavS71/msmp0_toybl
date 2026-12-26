@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# Build the bootloader and flash it to the LaunchPad over the XDS110.
-#
+# Build and flash the bootloader over the XDS110.
 #   ./flash.sh               flash bank 0 only; stored images survive
 #   ./flash.sh --wipe-images also erase the storage area (slots + records)
-#
-# Only bank 0 (the bootloader) is programmed. Nothing here touches NONMAIN
-# (0x41C00000): that's the last-day lock, and a mistake there is permanent.
+# Never touches NONMAIN (0x41C00000): a mistake there is permanent.
 set -euo pipefail
 cd "$(dirname "$0")"
 cargo build --release

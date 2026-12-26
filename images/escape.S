@@ -1,8 +1,6 @@
-@ ATTACK test image: tries to read the bootloader's flash, where the keys
-@ are. The MPU must stop it: the read faults, the bootloader's HardFault
-@ handler wipes the image RAM, forgets the active image and resets, and
-@ the board comes back in bootloader mode (LED on, `ping` answers).
-@ If instead the LED blinks, the read worked: isolation is BROKEN.
+@ ATTACK test image: reads bank 0, where the keys are.
+@ Pass: the read faults, HardFault resets, board is back in bootloader mode
+@ (LED on, `ping` answers). Fail: the LED blinks, isolation is BROKEN.
 
     .syntax unified
     .cpu cortex-m0plus

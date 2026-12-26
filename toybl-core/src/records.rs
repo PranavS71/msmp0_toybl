@@ -1,21 +1,15 @@
-//! Small values that must survive power cuts: the version floor of each
-//! image (rollback protection) and which image was running (so a reset
-//! returns to it).
-//!
-//! Each value lives in an append-only log of 8-byte entries spread over two
-//! sectors. A change is one new entry, written in a single flash operation;
-//! nothing is ever overwritten in place. When a sector fills up, the current
-//! values are copied into the other sector ("compaction").
-//!
-//! Sector layout (128 words of 8 bytes):
-//!   word 0        header: marks the sector as current, with a generation
-//!   words 1..128  entries, oldest first; erased (0xFF) words = unused
-//!
-//! Entry layout:
-//!   byte 0     kind       HEADER / FLOOR / ACTIVE
-//!   byte 1     imageId    0-7, or NO_IMAGE for "no active image"
-//!   bytes 2-5  value      u32, little-endian (version or generation)
-//!   bytes 6-7  check      16-bit check of bytes 0-5: catches torn entries
+//! Values that must survive power cuts: each image's version floor (rollback
+//! protection) and the active image (so a reset returns to it). Each lives in
+//! an append-only log of 8-byte entries over two sectors; a change is one
+//! single-write entry. When a sector fills, current values are compacted into
+//! the other one.
+
+// Sector: word 0 = header (generation), words 1..128 = entries, oldest first.
+// Entry:
+//   byte 0     kind       HEADER / FLOOR / ACTIVE
+//   byte 1     imageId    0-7, or NO_IMAGE for "no active image"
+//   bytes 2-5  value      u32 LE (version or generation)
+//   bytes 6-7  check      16-bit check of bytes 0-5: catches torn writes
 
 use crate::flash::{Flash, FlashError, ERASED, SECTOR_SIZE, WORD_SIZE};
 
@@ -161,8 +155,7 @@ struct SectorScan {
 struct LogState {
     /// The current sector (0 or 1), its generation and next free word.
     current: Option<(usize, u32, usize)>,
-    /// Highest floor seen in either sector: floors can never go down,
-    /// even if a compaction was cut halfway.
+    /// Highest floor seen in either sector, so a cut compaction can't lower one.
     floors: [u32; IMAGE_IDS],
     /// From the current sector only.
     active: Option<u32>,
@@ -261,9 +254,8 @@ impl RecordLog {
         Ok(())
     }
 
-    /// Copy the current values into the other sector, then retire the old one.
-    /// Safe to cut at any point: the old sector stays current until the new
-    /// header (written last) exists, and floors are read from both sectors.
+    /// Copy current values into the other sector, then erase the old one.
+    /// Cut-safe: the old sector stays current until the new header is written.
     /// Returns the new current sector and its next free word.
     fn compact(&self, flash: &mut impl Flash, state: &LogState) -> Result<(usize, usize), RecordError> {
         let (target, generation) = match state.current {
@@ -271,10 +263,8 @@ impl RecordLog {
             None => (0, 1),
         };
 
-        // 1. Erase the other sector.
         flash.erase(self.sectorAddress(target))?;
 
-        // 2. Copy the current values in, from word 1.
         let mut word = 1;
         for (id, &floor) in state.floors.iter().enumerate() {
             if floor > 0 {
@@ -287,11 +277,10 @@ impl RecordLog {
             word += 1;
         }
 
-        // 3. Header last: only now does the new sector become current.
+        // Header last: only now does the new sector become current.
         flash.write(self.wordAddress(target, 0), &encode(KIND_HEADER, 0, generation))?;
 
-        // 4. Erase the old sector. If this is cut, the old sector just has a
-        //    lower generation (or no header) and is ignored.
+        // If this erase is cut, the old sector has a lower generation and is ignored.
         if let Some((old, _, _)) = state.current {
             flash.erase(self.sectorAddress(old))?;
         }

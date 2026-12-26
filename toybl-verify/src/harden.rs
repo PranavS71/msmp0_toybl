@@ -1,30 +1,10 @@
-//! Glitch hardening around verifyImage.
-//!
-//! The threat: one voltage glitch makes one instruction misbehave, e.g. a
-//! "signature bad -> return Err" branch is skipped, and a forged image is
-//! accepted. The answer here:
-//!
-//!   1. Run the WHOLE verification twice, with a random delay before each
-//!      run. One glitch can only corrupt one run, and the random delay means
-//!      the attacker can't time a second glitch to hit the same spot in the
-//!      second run.
-//!   2. Both runs must agree completely: same result, same header, and the
-//!      same decrypted code byte for byte (catches a glitched decryption).
-//!      If they disagree, that's not a bad image, that's an attack:
-//!      FaultDetected, so the board can count it and slow the attacker down.
-//!   3. A flow counter: every stage adds its own constant, and the total is
-//!      checked at the end. Skipping a stage (a glitched jump) gives a wrong
-//!      total and the image is refused, even if the result looks like Ok.
-//!   4. The decision is checked a second time in a different form (the code
-//!      comparison is re-tested after the match), so one skipped branch
-//!      isn't enough.
-//!
-//! What this does NOT cover (later): DFA/SIFA on Ascon itself (masked Ascon
-//! with voting), the infective jump address (launch.rs), the fault counter
-//! and escalating delays (bootloader, needs flash + TRNG), and checking the
-//! compiled assembly still has both runs (the compiler must not merge them).
-//!
-//! Cost: verification takes twice as long. Measure on the board.
+//! Glitch hardening around verifyImage. Threat: one voltage glitch skips
+//! one instruction, e.g. the "bad signature" branch.
+//!   - Verification runs twice; one glitch can only corrupt one run.
+//!   - A random delay before each run stops a second glitch hitting the same spot.
+//!   - Both runs must agree on result, header and decrypted code, else FaultDetected.
+//!   - A flow counter proves every stage ran exactly once.
+//! Not covered yet: DFA on Ascon itself, fault counting, checking the compiler kept both runs.
 
 use crate::{verifyImage, VerifyError};
 use core::hint::black_box;
@@ -32,9 +12,8 @@ use toybl_format::header::Header;
 use toybl_format::{CODE_SIZE, IMAGE_SIZE};
 use zeroize::Zeroize;
 
-/// Random-looking constants: a stage that's skipped or run twice gives a
-/// different total. None is 0 or all-ones, so a cleared or set register
-/// doesn't look like a finished stage either.
+// Random-looking stage constants, none 0 or all-ones, so a skipped or
+// repeated stage, or a cleared register, gives the wrong total.
 const STAGE_FIRST_RUN: u32 = 0x1F3A_C5E7;
 const STAGE_SECOND_RUN: u32 = 0x2C6B_9D41;
 const STAGE_RESULTS_AGREE: u32 = 0x5E82_37B9;
@@ -44,8 +23,7 @@ const FLOW_EXPECTED: u32 = STAGE_FIRST_RUN
     .wrapping_add(STAGE_RESULTS_AGREE)
     .wrapping_add(STAGE_CODE_AGREES);
 
-/// Counts which stages actually ran. black_box stops the compiler from
-/// working out the total at compile time and deleting the check.
+/// Counts which stages ran. black_box stops the compiler folding away the check.
 pub struct FlowCounter(u32);
 
 impl FlowCounter {
@@ -68,11 +46,8 @@ impl Default for FlowCounter {
     }
 }
 
-/// verifyImage, run twice and cross-checked. `randomDelay` is called before
-/// and between the runs: on the board it waits a TRNG-chosen time; in tests
-/// it can do nothing.
-///
-/// Same contract as verifyImage: on any error `code` is left wiped.
+/// verifyImage run twice and cross-checked; on any error `code` is wiped.
+/// `randomDelay` waits a TRNG-chosen time on the board and does nothing in tests.
 pub fn verifyHardened(
     image: &[u8; IMAGE_SIZE],
     publicKey: &[u8; 32],
@@ -84,8 +59,7 @@ pub fn verifyHardened(
     crossChecked(verifyImage, image, publicKey, masterKey, minVersion, code, randomDelay)
 }
 
-/// The cross-check itself, with the verifier passed in so tests can
-/// simulate a glitch that corrupts exactly one of the two runs.
+/// The verifier is passed in so tests can glitch exactly one run.
 fn crossChecked(
     verify: impl Fn(&[u8; IMAGE_SIZE], &[u8; 32], &[u8; 16], u32, &mut [u8; CODE_SIZE]) -> Result<Header, VerifyError>,
     image: &[u8; IMAGE_SIZE],
@@ -115,14 +89,12 @@ fn crossChecked(
             flow.step(STAGE_RESULTS_AGREE);
             a
         }
-        // Both runs refused the image for the same reason: a genuinely bad
-        // image, not an attack.
+        // Same refusal twice: a genuinely bad image.
         (Err(a), Err(b)) if a == b => {
             code.zeroize();
             return Err(a);
         }
-        // One run accepted and one refused, or they refused differently:
-        // something interfered with one of them.
+        // The runs disagree: an attack.
         _ => {
             code.zeroize();
             return Err(VerifyError::FaultDetected);
@@ -133,7 +105,7 @@ fn crossChecked(
         flow.step(STAGE_CODE_AGREES);
     }
 
-    // Second, differently shaped look at the same facts.
+    // Re-check in a different form so one skipped branch isn't enough.
     if black_box(codeDifference) != 0 || !flow.reached(FLOW_EXPECTED) {
         code.zeroize();
         return Err(VerifyError::FaultDetected);
@@ -141,9 +113,7 @@ fn crossChecked(
     Ok(header)
 }
 
-/// OR of the XOR of every byte pair: 0 only if the buffers are identical.
-/// Looks at every byte whatever it finds, so timing doesn't reveal where
-/// the first difference is.
+/// 0 only if identical. Reads every byte, so timing doesn't reveal where they differ.
 fn difference(a: &[u8; CODE_SIZE], b: &[u8; CODE_SIZE]) -> u8 {
     a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y))
 }

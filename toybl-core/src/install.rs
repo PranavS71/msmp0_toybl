@@ -1,22 +1,7 @@
 //! Installing an uploaded image, and repairing an install that a power cut
-//! interrupted.
-//!
-//! YOUR JOB: write installImage and repair (and any helpers you want).
-//! The tests at the bottom are the spec: `cargo test -p toybl-core install`.
-//! (boot.rs's tests use install() too, so they pass once this does.)
-//!
-//! Things to decide and be able to explain:
-//!   - Which checks happen BEFORE any crypto, and why that's safe.
-//!   - From which point on the only answer is Rejected.
-//!   - The order of: write new copy / raise floor / retire old copy,
-//!     and what's in flash if the power dies between any two of them.
-//!   - What "repair" must do if the power died mid-install last time.
-//!   - What happens if the floor is u32::MAX and you compute floor + 1.
-//!
-//! Tools you already have:
-//!   slots.rs:   findSpareSlot, writeImage, retireSlot, newestSlot, slotState
-//!   records.rs: readFloor, raiseFloor, IMAGE_IDS
-//!   header.rs:  Header::parse
+//! interrupted. Order: write the new copy, raise the floor, retire old copies.
+//! A cut at any step leaves the old or the new copy bootable, never neither;
+//! repair() finishes the job (floor first) before the next install.
 
 use crate::flash::Flash;
 use crate::records::{raiseFloor, readFloor};
@@ -34,8 +19,6 @@ pub enum InstallError {
     NoFreeSlot,
     FlashFailed,
 }
-
-// TODO: From<SlotError> and From<RecordError> for InstallError, so `?` works.
 
 /// What the host is told when an install fails.
 impl From<InstallError> for Status {
@@ -100,7 +83,7 @@ pub fn repair(flash: &mut impl Flash) -> Result<(), InstallError> {
             Some(slot) => slot,
             None => continue,
         };
-        // Floor up to the newest copy FIRST, then retire the others.
+        // Floor first, then retire: same order as installImage.
         if let SlotState::Live { version, .. } = slotState(flash, newest).map_err(|_| InstallError::FlashFailed)? {
             raiseFloor(flash, imageId, version).map_err(|_| InstallError::FlashFailed)?;
         }
@@ -109,7 +92,7 @@ pub fn repair(flash: &mut impl Flash) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// How many Live copies of `imageId` exist. (Used by the tests.)
+/// How many Live copies of `imageId` exist.
 #[cfg(test)]
 fn countLive(flash: &impl Flash, imageId: u32) -> Result<usize, SlotError> {
     let mut liveCount = 0;

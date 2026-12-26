@@ -7,14 +7,9 @@
 //!   bytes 4..    payload
 //!   last 2       CRC-16 of everything before it, little-endian
 //!
-//! YOUR JOB: replace every todo!() below. The tests at the bottom are the
-//! spec: `cargo test -p toybl-format protocol` until they all pass.
-//!
-//! Questions to answer in your code:
-//!   - Why must the length be checked against the command BEFORE the
-//!     payload is read?
-//!   - Is the CRC security? (Who can compute it?)
-//!   - Why should no Status be 0x00 or 0xFF?
+//! The length is checked against the command before the payload is read.
+//! The CRC only catches line noise; anyone can compute it, so it is not security.
+//! No Status is 0x00 or 0xFF, the bytes a dead or floating line reads as.
 
 use crate::{IMAGE_SIZE, MAX_IMAGES};
 

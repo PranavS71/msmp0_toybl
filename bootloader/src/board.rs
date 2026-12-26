@@ -1,14 +1,10 @@
-//! LP-MSPM0L2228 LaunchPad: reset cause, the recovery button, the LED, and
-//! the TRNG. Pins come from TI's LaunchPad examples (gpio_software_poll,
-//! uart_rw_multibyte_fifo_poll):
+//! LP-MSPM0L2228 LaunchPad: reset cause, recovery button, LED, TRNG.
 //!
 //!   LED1  PA0  (PINCM1)   open-drain, active low (J2 on, J12 pull-up)
-//!   S3    PB8  (PINCM29)  button to GND, internal pull-up, so pressed = 0
+//!   S3    PB8  (PINCM29)  button to GND, internal pull-up, pressed = 0
 //!
-//! The "button combination" for recovery: hold S3 and press reset (S1).
-//! S2 (PA18) is NOT used on purpose: PA18 is the chip's default BSL invoke
-//! pin, so holding it at reset can start TI's ROM bootloader instead of ours
-//! (until NONMAIN disables the BSL on the last day).
+//! Recovery: hold S3 and press reset (S1). S2/PA18 is avoided because it is
+//! the BSL invoke pin and could start TI's ROM bootloader instead of ours.
 
 use crate::mmio::{pincm, powerUp, Reg, PINCM_CONNECTED, PINCM_FUNCTION_GPIO, PINCM_INPUT_ENABLE, PINCM_PULL_UP};
 use toybl_core::boot::ResetCause;
@@ -29,9 +25,7 @@ const LED_PINCM: usize = 1;
 const BUTTON_PIN: u32 = 1 << 8; // PB8
 const BUTTON_PINCM: usize = 29;
 
-/// How many times the button is sampled, and the gap between samples.
-/// It counts as held only if every sample says pressed: that filters
-/// contact bounce, and a single glitched read can't fake it.
+/// Held only if every sample reads pressed: filters bounce and single glitched reads.
 const BUTTON_SAMPLES: u32 = 8;
 const BUTTON_SAMPLE_GAP_CYCLES: u32 = 32_000; // ~1 ms at 32 MHz
 /// Let the internal pull-up charge the pin before the first read.
@@ -69,12 +63,8 @@ impl Board {
     }
 
     /// Why the chip reset. Call once: the register clears when read.
-    ///
-    /// Only the reset button (short press) and software resets count as
-    /// Warm, i.e. "go back to the image that was running". Everything else
-    /// is PowerOn, the safe choice (bootloader mode): power-up, brown-out,
-    /// reset button held over 1 s, the debugger's reset after flashing,
-    /// watchdog, ECC, lockup, and any cause we don't recognise.
+    /// Only short NRST and software resets are Warm; anything else, including
+    /// unknown causes, maps to PowerOn as the safe choice.
     pub fn resetCause(&self) -> ResetCause {
         // SAFETY: RSTCAUSE is a 32-bit SYSCTL register.
         let cause = unsafe { Reg::at(RSTCAUSE) }.read() & RSTCAUSE_ID_MASK;
@@ -107,8 +97,7 @@ impl Board {
 }
 
 fn gpio(port: usize, offset: usize) -> Reg {
-    // SAFETY: port is GPIOA or GPIOB and offset is one of the GPIO register
-    // offsets above.
+    // SAFETY: port is GPIOA or GPIOB and offset is a GPIO register offset above.
     unsafe { Reg::at(port + offset) }
 }
 
@@ -128,9 +117,7 @@ const TRNG_CTL_DECIM_MASK: u32 = 0x700;
 const TRNG_DECIM_BY_4: u32 = 0x3 << 8;
 const TRNG_CLOCK_DIVIDE_BY_2: u32 = 0x1;
 
-/// Random delays: 0 to RANDOM_DELAY_MASK steps (~0 to 4 ms). Enough jitter
-/// that a glitch can't be timed against a fixed point in the second
-/// verification run.
+/// Random delay of ~0 to 4 ms, so a glitch can't be timed against verification.
 const RANDOM_DELAY_MASK: u32 = 0x3FFF;
 const CYCLES_PER_DELAY_STEP: u32 = 8;
 
@@ -164,9 +151,8 @@ impl Trng {
         Trng { _private: () }
     }
 
-    /// The next 32 random bits. If the TRNG's own health test fails we
-    /// can't trust anything random, so we reset rather than carry on with
-    /// predictable delays.
+    /// The next 32 random bits. Resets on a health-test failure rather than
+    /// carry on with predictable delays.
     pub fn next(&mut self) -> u32 {
         loop {
             let ris = trng(TRNG_RIS).read();

@@ -11,8 +11,7 @@ toybl-format = { path = "../toybl-format" }
 toybl-verify = { path = "../toybl-verify" }
 toybl-core = { path = "../toybl-core" }
 
-# Only for build.rs, which runs on the PC: it derives the public key from the
-# signing key and writes both keys into the build. None of this is on the chip.
+# build.rs only (runs on the PC, not on the chip).
 [build-dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false }
 zeroize = "1.9.2"

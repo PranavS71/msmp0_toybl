@@ -1,9 +1,7 @@
-//! UART0 on PA10 (TX) / PA11 (RX): the LaunchPad's back-channel UART, which
-//! the XDS110 debug probe turns into a USB serial port on the PC. Same pins
-//! and setup as TI's uart_rw_multibyte_fifo_poll example, at 115200 baud.
+//! UART0 on PA10 (TX) / PA11 (RX), the XDS110 back-channel, 115200 8N1.
+//! Setup follows TI's uart_rw_multibyte_fifo_poll example.
 //!
-//! Polled, no interrupts: the bootloader does one thing at a time, and no
-//! interrupt handler means no extra code path for a glitch to land in.
+//! Polled, no interrupts: no extra code path for a glitch to land in.
 
 use crate::mmio::{pincm, powerUp, Reg, PINCM_CONNECTED, PINCM_INPUT_ENABLE};
 
@@ -41,12 +39,10 @@ const RXDATA_ERRORS: u32 = 0x0F00;
 const BAUD_INTEGER: u32 = 17;
 const BAUD_FRACTION: u32 = 23;
 
-/// How long to wait for the next byte of a frame that has started. Each
-/// poll is several cycles, so this is roughly 100 ms at 32 MHz: far longer
-/// than one byte takes (87 us), short enough that a half-sent frame
-/// doesn't wedge the bootloader.
+/// ~100 ms per byte mid-frame: far above one byte time (87 us), short enough
+/// that a half-sent frame doesn't wedge the bootloader.
 const BYTE_TIMEOUT_SPINS: u32 = 400_000;
-/// "The line has gone quiet": used to throw away the rest of a bad frame.
+/// Quiet time that ends the drain of a bad frame.
 const IDLE_SPINS: u32 = 80_000;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -91,14 +87,12 @@ impl Uart {
         }
     }
 
-    /// Wait until every byte has actually left the pin. Needed before a
-    /// launch, or the reply would be cut off.
+    /// Wait until every byte has left the pin, so a launch doesn't cut the reply.
     pub fn flush(&mut self) {
         while reg(STAT).read() & STAT_BUSY != 0 {}
     }
 
-    /// Next byte. `timeoutSpins` None waits forever (idle, waiting for a
-    /// command); Some(n) gives up after n polls (in the middle of a frame).
+    /// Next byte. `timeoutSpins` None waits forever; Some(n) gives up after n polls.
     pub fn readByte(&mut self, timeoutSpins: Option<u32>) -> Result<u8, UartError> {
         let mut spins = 0u32;
         while reg(STAT).read() & STAT_RX_EMPTY != 0 {
@@ -124,8 +118,7 @@ impl Uart {
         Ok(())
     }
 
-    /// Throw away bytes until the line has been quiet for a while. After a
-    /// bad frame, its leftover bytes must not be mistaken for a new frame.
+    /// Discard bytes until the line is quiet, so a bad frame's tail isn't read as a new one.
     pub fn drainUntilIdle(&mut self) {
         while self.readByte(Some(IDLE_SPINS)) != Err(UartError::Timeout) {}
     }

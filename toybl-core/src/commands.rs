@@ -1,38 +1,7 @@
 //! The board's command handler: one request in, one reply out.
-//!
-//! The bootloader's UART loop does: read a frame -> parseCommandHeader ->
-//! read payload -> checkCrc -> handleCommand -> send the Reply -> if the
-//! Reply says launch, jump into the image. Everything except the UART bytes
-//! and the jump is here, so it's tested on the PC (and host-tool's tests
-//! drive it through a fake serial link).
-//!
-//! YOUR JOB: write handleCommand. Check: `cargo test -p toybl-core commands`.
-//!
-//! What each command must do:
-//!   Ping    Ok, reply = PING_MAGIC + FORMAT_VERSION (u16 LE), 6 bytes
-//!   List    Ok, reply = encodeList(...): for each image ID 0-7, the version
-//!           of its newest Live copy, or None
-//!   Upload  payload is the image -> installImage -> its status, no reply bytes
-//!   Run     payload[0] is the image ID:
-//!             ID 8 or above            -> BadFormat
-//!             nothing bootable         -> NoImage
-//!             read the slot's image, verify(image, target.minVersion)
-//!             verify fails             -> Rejected
-//!             setActive(Some(id)) fails-> FlashFailed
-//!             all good                 -> Ok, launch = Some(target)
-//!   Any command whose payload length is wrong -> BadLength (the UART loop
-//!   already checks this; checking again costs nothing).
-//!
-//! Questions to answer in your code:
-//!   - Why does Run verify the image again, when it was verified at upload?
-//!   - Why setActive BEFORE replying Ok / launching, not after?
-//!   - Why is a Run of ID 200 BadFormat and not NoImage? (Does it matter?)
-//!
-//! Tools you already have:
-//!   install.rs  installImage         boot.rs   findBootable
-//!   records.rs  setActive            slots.rs  slotAddress, newestSlot, slotState
-//!   protocol.rs encodeList, PING_MAGIC, PING_PAYLOAD_SIZE, Command, Status
-//!   flash.rs    Flash::read (to read a slot's 1136 bytes)
+//! The UART loop reads a frame, checks its CRC, calls handleCommand, sends the
+//! Reply, and jumps if the Reply says launch. Everything but the UART bytes
+//! and the jump lives here, so it's tested on the PC.
 
 use crate::boot::{findBootable, BootTarget};
 use crate::flash::Flash;
@@ -55,7 +24,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// A reply with no payload and no launch: most replies are just a status.
+    /// A status-only reply.
     fn just(status: Status) -> Self {
         Reply { status, length: 0, launch: None }
     }
@@ -70,6 +39,7 @@ pub fn handleCommand(
     reply: &mut [u8; MAX_PAYLOAD],
     verify: impl FnOnce(&[u8; IMAGE_SIZE], u32) -> Result<Header, VerifyError>,
 ) -> Reply {
+    // The UART loop checks this too; checking again costs nothing.
     if payload.len() != command.payloadLength() {
         return Reply::just(Status::BadLength);
     }
@@ -111,9 +81,11 @@ pub fn handleCommand(
             if flash.read(address, &mut image).is_err() {
                 return Reply::just(Status::FlashFailed);
             }
+            // Verify again right before use: flash may have changed since upload.
             match verify(&image, target.minVersion) {
                 // Cross-check: the signed header must name the image we were asked for.
                 Ok(header) if header.imageId == imageId => {
+                    // Record before launching, so a warm reset returns to this image.
                     if setActive(flash, Some(imageId)).is_err() {
                         return Reply::just(Status::FlashFailed);
                     }

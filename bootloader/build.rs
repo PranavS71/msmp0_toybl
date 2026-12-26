@@ -1,18 +1,7 @@
-//! Runs on the PC before the bootloader is compiled. Reads the keys from
-//! ~/.toybl-keys (outside the repo) and writes them into OUT_DIR/keys.rs,
-//! which main.rs includes. So the keys are never in source code or git.
-//!
-//! What ends up on the chip:
-//!   PUBLIC_KEY  derived here from signing.key; only the public half
-//!   MASTER_KEY  the Ascon master key; secret, protected on the chip by the
-//!               MPU (images can't read bank 0) and, on the last day, by the
-//!               NONMAIN debug lock
-//!
-//! The signing key itself never leaves this script.
-//!
-//! Note: OUT_DIR is under target/, and the built ELF holds the master key
-//! anyway. target/ is gitignored; run `cargo clean` after the final flash.
-//! Nothing here ever prints a key byte, including in error messages.
+//! Reads keys from ~/.toybl-keys and writes PUBLIC_KEY (derived from
+//! signing.key) and MASTER_KEY into OUT_DIR/keys.rs, so keys never enter git.
+//! The signing key never leaves this script, and no key byte is ever printed.
+//! target/ holds the master key: run `cargo clean` after the final flash.
 
 #![allow(non_snake_case)]
 
@@ -53,7 +42,6 @@ fn main() {
     let signingPath = keyDir.join("signing.key");
     let masterPath = keyDir.join("ascon-master.key");
 
-    // Rebuild when a key changes, and when memory.x changes.
     println!("cargo:rerun-if-changed={}", signingPath.display());
     println!("cargo:rerun-if-changed={}", masterPath.display());
     println!("cargo:rerun-if-changed=memory.x");

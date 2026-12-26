@@ -1,6 +1,5 @@
 @ Test image: print a line over UART0 about once a second, forever.
-@ The bootloader left UART0 set up at 115200 baud, and the MPU gives the
-@ image UART0, so it only has to write bytes.
+@ The bootloader left UART0 set up at 115200 baud.
 
     .syntax unified
     .cpu cortex-m0plus

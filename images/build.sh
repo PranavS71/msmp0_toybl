@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
-# Assemble each test image into a raw code file (<name>.bin, max 1024 bytes),
-# then sign + encrypt it into an image (<name>.tbl) with the host tool.
-#
-#   ./build.sh            build blink (id 0), hello (id 1), escape (id 2), version 1
+# Assemble each test image (<name>.bin, max 1024 bytes), then sign and
+# encrypt it into <name>.tbl with the host tool. Entry offset 0 = _start.
+#   ./build.sh            blink (id 0), hello (id 1), escape (id 2), version 1
 #   VERSION=2 ./build.sh  same, version 2 (to test updates)
-#
-# Linked at 0x20206000, where the bootloader runs images; the code is
-# position-independent anyway. Entry offset is 0: _start is the first
-# instruction.
 set -euo pipefail
 cd "$(dirname "$0")"
 VERSION="${VERSION:-1}"

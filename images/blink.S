@@ -1,8 +1,5 @@
-@ Test image: blink LED1 (PA0) forever.
-@ The bootloader already set PA0 up as an output, and the MPU gives the
-@ image GPIOA, so all it does is toggle the pin.
-@ Position-independent: only PC-relative loads, so it runs wherever the
-@ bootloader puts it (0x20206000).
+@ Test image: blink LED1 (PA0) forever. The bootloader already made PA0 an
+@ output. Position-independent (PC-relative loads only).
 
     .syntax unified
     .cpu cortex-m0plus

@@ -14,8 +14,7 @@ use ed25519_dalek::{Signer, SigningKey};
 /// Read the compiled ASM, reject bad sizes, and pad with UDF traps.
 /// Returns the padded code and the real code length before padding.
 fn readCode(path: &str) -> ([u8; CODE_SIZE], usize) {
-    // Read into a fixed buffer, one byte bigger than allowed:
-    // if that extra byte gets filled, the file is too big.
+    // One byte bigger than allowed: if it fills, the file is too big.
     let mut file = std::fs::File::open(path).expect("failed to open code file");
     let mut bytes = [0u8; CODE_SIZE + 1];
     let mut length = 0;
@@ -98,7 +97,6 @@ fn signImage(signingKey: &[u8; 32], signed: &[u8; SIGNED_SIZE]) -> [u8; SIGNATUR
 
 
 pub fn run() {
-    // Read the arguments one at a time instead of collecting them.
     // skip(2) jumps over "host-tool" and "sign".
     let mut args = std::env::args().skip(2);
     let mut nextArg = || args.next().unwrap_or_else(|| usage());
@@ -109,7 +107,7 @@ pub fn run() {
     let entryOffset: u16 = nextArg().parse().expect("entryOffset must be a number");
     let outPath = nextArg();
     if args.next().is_some() {
-        usage(); // too many arguments
+        usage();
     }
 
     let (code, codeLength) = readCode(&codePath);
@@ -119,12 +117,12 @@ pub fn run() {
 
     let header = buildHeader(imageId, version, entryOffset);
 
-    let mut code = code; // make it mutable so encryptCode can work in place
+    let mut code = code;
     let mut masterKey = loadSecret::<16>("ascon-master.key");
     let mut imageKey = deriveImageKey(&masterKey, &header);
     masterKey.zeroize(); // most valuable key: wipe it as soon as it's used
 
-    let originalCode = code; // to compare against after the self-check
+    let originalCode = code; // compared after the self-check
     let tag = encryptCode(&imageKey, &header, &mut code);
     imageKey.zeroize();
 

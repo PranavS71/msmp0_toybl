@@ -1,11 +1,10 @@
-// The 9 image slots in flash bank 1, and the rules for using them safely.
+//! The 9 image slots in flash bank 1. These only pick and fill slots;
+//! whether an image is trustworthy is toybl-verify's job.
+
 // Slot layout (2 kB = 2 sectors each):
 //   0    .. 1136  image
 //   1136 .. 1144  COMPLETE marker: written last, "this copy is whole"
 //   1144 .. 1152  RETIRED marker: written when a newer copy replaces it
-//
-// Nothing here decides whether an image is trustworthy: that's
-// toybl-verify's job. These functions only pick and fill slots.
 
 use crate::flash::{Flash, FlashError, SECTOR_SIZE};
 use toybl_format::header::Header;
@@ -39,7 +38,6 @@ pub enum SlotError {
     Flash(FlashError),
 }
 
-/// Lets `?` turn a FlashError into a SlotError automatically.
 impl From<FlashError> for SlotError {
     fn from(error: FlashError) -> Self {
         SlotError::Flash(error)
@@ -81,8 +79,8 @@ pub fn slotState(flash: &impl Flash, slot: usize) -> Result<SlotState, SlotError
     }
 }
 
-/// The first slot that isn't Live (Free or Retired), or None if all 9 are Live.
-/// With only 8 image IDs that should never happen; the caller reports
+/// The first slot that isn't Live, or None if all 9 are Live
+/// (can't happen with only 8 image IDs).
 pub fn findSpareSlot(flash: &impl Flash) -> Result<Option<usize>, SlotError> {
     for slot in 0..SLOT_COUNT {
         if !matches!(slotState(flash, slot)?, SlotState::Live { .. }) {
@@ -92,9 +90,8 @@ pub fn findSpareSlot(flash: &impl Flash) -> Result<Option<usize>, SlotError> {
     Ok(None)
 }
 
-/// Write an image into a spare slot: erase, write the image, read it back,
-/// then the COMPLETE marker last. A copy that doesn't read back exactly
-/// never gets the marker, so it stays Free and is never used.
+/// Erase, write, read back, then write COMPLETE last. A copy that doesn't
+/// read back exactly never gets the marker, so it stays Free.
 pub fn writeImage(flash: &mut impl Flash, slot: usize, image: &[u8; IMAGE_SIZE]) -> Result<(), SlotError> {
     let address = slotAddress(slot).ok_or(SlotError::InvalidSlot)?;
     if matches!(slotState(flash, slot)?, SlotState::Live { .. }) {
@@ -115,11 +112,8 @@ pub fn writeImage(flash: &mut impl Flash, slot: usize, image: &[u8; IMAGE_SIZE])
     Ok(())
 }
 
-/// Mark a slot as replaced: one 8-byte write, so it either happens or it doesn't.
-/// If an earlier attempt was cut mid-write, that word is neither erased nor
-/// the marker, and flash can't be written twice. Then erase the slot's second
-/// sector instead: that removes the COMPLETE marker, so the slot reads as
-/// Free, which is just as good as Retired.
+/// Mark a slot as replaced with one 8-byte write. If an earlier cut left junk
+/// there, erase the second sector instead: COMPLETE goes, so the slot reads Free.
 pub fn retireSlot(flash: &mut impl Flash, slot: usize) -> Result<(), SlotError> {
     let address = slotAddress(slot).ok_or(SlotError::InvalidSlot)?;
     match flash.write(address + RETIRED_OFFSET as u32, &RETIRED_MARKER) {
@@ -130,7 +124,7 @@ pub fn retireSlot(flash: &mut impl Flash, slot: usize) -> Result<(), SlotError> 
 }
 
 /// Of all Live slots holding `imageId`, the one with the highest version.
-/// Two Live copies can exist if power was cut after a new copy was completed but before the old one was retired.
+/// Two can exist if power was cut between completing a new copy and retiring the old.
 pub fn newestSlot(flash: &impl Flash, imageId: u32) -> Result<Option<usize>, SlotError> {
     let mut newest: Option<(usize, u32)> = None; // (slot, version)
     for slot in 0..SLOT_COUNT {
