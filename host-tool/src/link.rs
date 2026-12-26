@@ -30,6 +30,20 @@ pub enum LinkError {
     UnexpectedReply,
 }
 
+/// What main prints when talking to the board fails.
+impl std::fmt::Display for LinkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LinkError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                write!(f, "no answer from the board (is it in bootloader mode? right port?)")
+            }
+            LinkError::Io(error) => write!(f, "serial port error: {error}"),
+            LinkError::Frame(error) => write!(f, "garbled reply from the board: {error:?}"),
+            LinkError::UnexpectedReply => write!(f, "the board's reply doesn't fit the command"),
+        }
+    }
+}
+
 impl From<std::io::Error> for LinkError {
     fn from(error: std::io::Error) -> Self {
         LinkError::Io(error)

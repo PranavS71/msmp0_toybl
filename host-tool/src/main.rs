@@ -109,7 +109,7 @@ fn talk(command: &str) {
     match (command, extra.as_deref()) {
         ("ping", None) => match commands::ping(&mut port) {
             Ok(version) => println!("bootloader answered, format version {version}"),
-            Err(error) => fail(&format!("{error:?}")),
+            Err(error) => fail(&error.to_string()),
         },
         ("list", None) => match commands::list(&mut port) {
             Ok(versions) => {
@@ -120,17 +120,17 @@ fn talk(command: &str) {
                     }
                 }
             }
-            Err(error) => fail(&format!("{error:?}")),
+            Err(error) => fail(&error.to_string()),
         },
         ("upload", Some(path)) => match commands::upload(&mut port, &readImageFile(path)) {
             Ok(status) => println!("board says: {status:?}"),
-            Err(error) => fail(&format!("{error:?}")),
+            Err(error) => fail(&error.to_string()),
         },
         ("run", Some(id)) => {
             let imageId: u8 = id.parse().unwrap_or_else(|_| fail("imageId must be 0-7"));
             match commands::run(&mut port, imageId) {
                 Ok(status) => println!("board says: {status:?}"),
-                Err(error) => fail(&format!("{error:?}")),
+                Err(error) => fail(&error.to_string()),
             }
         }
         _ => fail(USAGE),

@@ -2,6 +2,7 @@
 name = "bootloader"
 version = "0.1.0"
 edition = "2021"
+build = "build.rs"
 
 [dependencies]
 cortex-m = "0.7"
@@ -9,6 +10,12 @@ cortex-m-rt = "0.7"
 toybl-format = { path = "../toybl-format" }
 toybl-verify = { path = "../toybl-verify" }
 toybl-core = { path = "../toybl-core" }
+
+# Only for build.rs, which runs on the PC: it derives the public key from the
+# signing key and writes both keys into the build. None of this is on the chip.
+[build-dependencies]
+ed25519-dalek = { version = "3.0.0", default-features = false }
+zeroize = "1.9.2"
 
 [profile.release]
 opt-level = "s"         # small code; bank 0 is only 128 KB

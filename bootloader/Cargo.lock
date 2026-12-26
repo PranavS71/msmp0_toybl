@@ -60,9 +60,11 @@ version = "0.1.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
+ "ed25519-dalek",
  "toybl-core",
  "toybl-format",
  "toybl-verify",
+ "zeroize",
 ]
 
 [[package]]

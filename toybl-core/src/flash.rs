@@ -18,6 +18,9 @@ pub enum FlashError {
     NotErased,
     /// MockFlash only: simulated power loss.
     PowerCut,
+    /// Real chip only: the flash controller reported failure, or what was
+    /// read back after an erase/write isn't what should be there.
+    CommandFailed,
 }
 
 /// Everything the storage logic needs from flash. The real L2228 driver and
