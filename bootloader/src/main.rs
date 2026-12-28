@@ -27,13 +27,13 @@ use toybl_core::commands::handleCommand;
 use toybl_core::flash::Flash;
 use toybl_core::records::setActive;
 use toybl_core::slots::slotAddress;
-use toybl_format::header::Header;
 use toybl_format::protocol::{
     checkCrc, encodeFrame, parseCommandHeader, Command, Status, CRC_SIZE, FRAME_HEADER_SIZE, MAX_FRAME, MAX_PAYLOAD,
     SYNC,
 };
 use toybl_format::IMAGE_SIZE;
-use toybl_verify::harden::verifyHardened;
+use toybl_core::faults::guardedVerify;
+use toybl_verify::harden::{verifyHardenedSealed, Verified};
 use toybl_verify::VerifyError;
 use uart::Uart;
 
@@ -47,8 +47,8 @@ fn main() -> ! {
     let mut uart = Uart::init();
 
     if let BootAction::Run(target) = bootDecision(&mut flash, cause, buttonHeld) {
-        if let Some(entryOffset) = loadForLaunch(&flash, &target, &mut trng) {
-            launch::launch(entryOffset);
+        if let Some((entryOffset, seal)) = loadForLaunch(&flash, &target, &mut trng) {
+            launch::launch(entryOffset, seal);
         }
         // Image no longer verifies: forget it so the next reset won't retry.
         let _ = setActive(&mut flash, None);
@@ -58,21 +58,34 @@ fn main() -> ! {
     commandLoop(&mut uart, &mut flash, &mut trng)
 }
 
-/// The full hardened verification, decrypting into the image's RAM.
-fn verifyIntoImageRam(trng: &mut Trng, image: &[u8; IMAGE_SIZE], minVersion: u32) -> Result<Header, VerifyError> {
-    // SAFETY: the only caller of imageCode(); the borrow ends with verifyHardened.
-    let code = unsafe { launch::imageCode() };
-    verifyHardened(image, &keys::PUBLIC_KEY, &keys::MASTER_KEY, minVersion, code, &mut || trng.randomDelay())
+/// The full hardened verification under the fault counter, decrypting into
+/// the image's RAM. Returns the seal for the infective jump.
+fn verifyIntoImageRam(trng: &mut Trng, image: &[u8; IMAGE_SIZE], minVersion: u32) -> Result<Verified, VerifyError> {
+    // Its own handle: callers may be holding the other one (handleCommand).
+    // The fault count is in a separate log from anything they touch.
+    let mut faultFlash = BankOneFlash::new();
+    guardedVerify(&mut faultFlash, &mut waitMs, || {
+        // SAFETY: the only caller of imageCode(); the borrow ends with the verify.
+        let code = unsafe { launch::imageCode() };
+        verifyHardenedSealed(image, &keys::PUBLIC_KEY, &keys::MASTER_KEY, minVersion, code, &mut || trng.randomDelay())
+    })
+}
+
+/// The fault counter's penalty wait. 32 000 cycles = 1 ms at 32 MHz.
+fn waitMs(ms: u32) {
+    for _ in 0..ms {
+        cortex_m::asm::delay(32_000);
+    }
 }
 
 /// Warm-reset path: verify the remembered image and return its entry point.
-fn loadForLaunch(flash: &BankOneFlash, target: &BootTarget, trng: &mut Trng) -> Option<u16> {
+fn loadForLaunch(flash: &BankOneFlash, target: &BootTarget, trng: &mut Trng) -> Option<(u16, u32)> {
     let address = slotAddress(target.slot)?;
     let mut image = [0u8; IMAGE_SIZE];
     flash.read(address, &mut image).ok()?;
     match verifyIntoImageRam(trng, &image, target.minVersion) {
         // The signed header must name the image the records asked for.
-        Ok(header) if header.imageId == target.imageId => Some(header.entryOffset),
+        Ok(Verified { header, seal }) if header.imageId == target.imageId => Some((header.entryOffset, seal)),
         _ => {
             launch::wipeImageRam();
             None
@@ -95,21 +108,20 @@ fn commandLoop(uart: &mut Uart, flash: &mut BankOneFlash, trng: &mut Trng) -> ! 
         };
         let payload = &frame[FRAME_HEADER_SIZE..FRAME_HEADER_SIZE + length];
 
-        // Only a passing verify sets the entry point used by the launch.
-        let mut entryOffset = None;
+        // Only a passing verify sets the entry point and seal used by the launch.
+        let mut entry = None;
         let result = handleCommand(flash, command, payload, &mut reply, |image, minVersion| {
-            let verdict = verifyIntoImageRam(trng, image, minVersion);
-            if let Ok(header) = &verdict {
-                entryOffset = Some(header.entryOffset);
-            }
-            verdict
+            verifyIntoImageRam(trng, image, minVersion).map(|Verified { header, seal }| {
+                entry = Some((header.entryOffset, seal));
+                header
+            })
         });
         sendReply(uart, result.status, &reply[..result.length]);
 
-        match (result.launch, entryOffset) {
-            (Some(_), Some(entryOffset)) => {
+        match (result.launch, entry) {
+            (Some(_), Some((entryOffset, seal))) => {
                 uart.flush(); // let the Ok reply finish sending first
-                launch::launch(entryOffset);
+                launch::launch(entryOffset, seal);
             }
             // Upload also decrypts into image RAM; don't leave plaintext there.
             _ => launch::wipeImageRam(),

@@ -5,6 +5,7 @@
 #![no_std]
 #![allow(non_snake_case)]
 
+pub mod faults;
 pub mod flash;
 pub mod slots;
 pub mod records;

@@ -8,6 +8,7 @@
 #![allow(non_snake_case)]
 
 pub mod harden;
+pub mod infective;
 
 use ascon_aead::aead::{AeadInOut, KeyInit};
 use ascon_aead::{AsconAead128, AsconAead128Key, AsconAead128Nonce, AsconAead128Tag};

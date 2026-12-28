@@ -12,6 +12,7 @@ use core::hint::black_box;
 use core::sync::atomic::{AtomicBool, Ordering};
 use cortex_m_rt::exception;
 use toybl_format::CODE_SIZE;
+use toybl_verify::infective::infectiveEntry;
 
 pub const IMAGE_CODE: usize = 0x2020_6000;
 pub const IMAGE_STACK: usize = 0x2020_7000;
@@ -87,7 +88,10 @@ pub fn wipeImageRam() {
 }
 
 /// Jump into the verified image. Never returns.
-pub fn launch(entryOffset: u16) -> ! {
+pub fn launch(entryOffset: u16, seal: u32) -> ! {
+    // Computed from the seal with no branch: a skipped check upstream gives
+    // an address the image can't execute (see toybl-verify infective.rs).
+    let entry = infectiveEntry(IMAGE_CODE as u32, entryOffset, seal);
     let entryOffset = usize::from(entryOffset);
     // Re-check right before the jump against glitches; black_box stops the
     // compiler removing it as already checked.
@@ -111,7 +115,6 @@ pub fn launch(entryOffset: u16) -> ! {
     // from bootloader flash, which the MPU (rightly) forbids. Instead, fake an
     // exception frame on the image stack and return "into" the image.
     let frame = IMAGE_STACK_TOP - FRAME_WORDS * 4;
-    let entry = (IMAGE_CODE + entryOffset) as u32; // frame PC: bit 0 clear
     for (index, value) in [0, 0, 0, 0, 0, 0, entry, XPSR_THUMB].into_iter().enumerate() {
         // r0, r1, r2, r3, r12, lr (0: a returning image faults), pc, xPSR
         // SAFETY: inside the image stack, which no Rust variable uses.

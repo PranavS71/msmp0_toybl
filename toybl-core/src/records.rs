@@ -6,7 +6,7 @@
 
 // Sector: word 0 = header (generation), words 1..128 = entries, oldest first.
 // Entry:
-//   byte 0     kind       HEADER / FLOOR / ACTIVE
+//   byte 0     kind       HEADER / FLOOR / ACTIVE / FAULTS
 //   byte 1     imageId    0-7, or NO_IMAGE for "no active image"
 //   bytes 2-5  value      u32 LE (version or generation)
 //   bytes 6-7  check      16-bit check of bytes 0-5: catches torn writes
@@ -20,6 +20,7 @@ const WORDS_PER_SECTOR: usize = SECTOR_SIZE / WORD_SIZE; // 128
 const KIND_HEADER: u8 = b'H';
 const KIND_FLOOR: u8 = b'F';
 const KIND_ACTIVE: u8 = b'A';
+const KIND_FAULTS: u8 = b'X';
 const NO_IMAGE: u8 = 0xFF;
 const CHECK_MIX: u16 = 0xA55A;
 
@@ -31,8 +32,8 @@ pub struct RecordLog {
 
 /// Version floors: written rarely (on installs).
 pub const FLOOR_LOG: RecordLog = RecordLog { base: 0x2_4800 };
-/// Active image: written on every boot, so it gets its own log and its
-/// frequent compactions never touch the floors.
+/// Active image and fault count: written often, so they get their own log
+/// and its frequent compactions never touch the floors.
 pub const ACTIVE_LOG: RecordLog = RecordLog { base: 0x2_5000 };
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -69,6 +70,21 @@ pub fn raiseFloor(flash: &mut impl Flash, imageId: u32, version: u32) -> Result<
 /// Which image was running, if any.
 pub fn readActive(flash: &impl Flash) -> Result<Option<u32>, RecordError> {
     Ok(ACTIVE_LOG.scan(flash)?.active)
+}
+
+/// Glitch attempts counted so far (see faults.rs). 0 if never set.
+pub fn readFaults(flash: &impl Flash) -> Result<u32, RecordError> {
+    Ok(ACTIVE_LOG.scan(flash)?.faults)
+}
+
+/// Set the fault count. Unlike floors it may go down (faults.rs takes back
+/// its pessimistic +1 after a clean attempt). Skips the write if unchanged.
+pub fn setFaults(flash: &mut impl Flash, count: u32) -> Result<(), RecordError> {
+    let state = ACTIVE_LOG.scan(flash)?;
+    if state.faults == count {
+        return Ok(());
+    }
+    ACTIVE_LOG.append(flash, state, encode(KIND_FAULTS, 0, count))
 }
 
 /// Record which image is running (or None). Skips the write if unchanged,
@@ -119,7 +135,7 @@ fn decode(word: &[u8; WORD_SIZE]) -> Option<Entry> {
         return None;
     }
     let kind = word[0];
-    if kind != KIND_HEADER && kind != KIND_FLOOR && kind != KIND_ACTIVE {
+    if ![KIND_HEADER, KIND_FLOOR, KIND_ACTIVE, KIND_FAULTS].contains(&kind) {
         return None;
     }
     Some(Entry {
@@ -149,6 +165,8 @@ struct SectorScan {
     floors: [u32; IMAGE_IDS],
     /// Last ACTIVE entry: None = no entry, Some(None) = "no active image".
     active: Option<Option<u32>>,
+    /// Last FAULTS entry.
+    faults: Option<u32>,
 }
 
 /// What a whole log holds.
@@ -159,6 +177,8 @@ struct LogState {
     floors: [u32; IMAGE_IDS],
     /// From the current sector only.
     active: Option<u32>,
+    /// From the current sector only; 0 if none.
+    faults: u32,
 }
 
 impl RecordLog {
@@ -176,6 +196,7 @@ impl RecordLog {
             nextFree: 1,
             floors: [0; IMAGE_IDS],
             active: None,
+            faults: None,
         };
 
         for wordIndex in 0..WORDS_PER_SECTOR {
@@ -207,6 +228,7 @@ impl RecordLog {
                         _ => None,
                     });
                 }
+                (_, KIND_FAULTS) => scan.faults = Some(entry.value),
                 _ => {}
             }
         }
@@ -235,6 +257,7 @@ impl RecordLog {
             current: current.map(|s| (s, sectors[s].generation.unwrap(), sectors[s].nextFree)),
             floors,
             active: current.and_then(|s| sectors[s].active).flatten(),
+            faults: current.and_then(|s| sectors[s].faults).unwrap_or(0),
         })
     }
 
@@ -274,6 +297,10 @@ impl RecordLog {
         }
         if let Some(id) = state.active {
             flash.write(self.wordAddress(target, word), &encode(KIND_ACTIVE, id as u8, 0))?;
+            word += 1;
+        }
+        if state.faults > 0 {
+            flash.write(self.wordAddress(target, word), &encode(KIND_FAULTS, 0, state.faults))?;
             word += 1;
         }
 
@@ -356,6 +383,33 @@ mod tests {
         setActive(&mut flash, None).unwrap();
         assert_eq!(readActive(&flash), Ok(None));
         assert_eq!(readFloor(&flash, 4), Ok(0)); // separate log from floors
+    }
+
+    #[test]
+    fn faultsSetReadAndGoDown() {
+        let mut flash = newFlash();
+        assert_eq!(readFaults(&flash), Ok(0));
+        setFaults(&mut flash, 3).unwrap();
+        setActive(&mut flash, Some(2)).unwrap();
+        assert_eq!(readFaults(&flash), Ok(3));
+        setFaults(&mut flash, 2).unwrap(); // unlike floors, may go down
+        assert_eq!(readFaults(&flash), Ok(2));
+        assert_eq!(readActive(&flash), Ok(Some(2)));
+        setFaults(&mut flash, u32::MAX).unwrap();
+        assert_eq!(readFaults(&flash), Ok(u32::MAX));
+    }
+
+    #[test]
+    fn faultsSurviveCompaction() {
+        let mut flash = newFlash();
+        for step in 1..=300u32 {
+            setFaults(&mut flash, step).unwrap();
+        }
+        setActive(&mut flash, Some(5)).unwrap();
+        assert_eq!(readFaults(&flash), Ok(300));
+        assert_eq!(readActive(&flash), Ok(Some(5)));
+        let (_, generation, _) = ACTIVE_LOG.scan(&flash).unwrap().current.unwrap();
+        assert!(generation > 1, "log never compacted");
     }
 
     #[test]
@@ -467,6 +521,22 @@ mod tests {
             |flash| {
                 let active = readActive(flash).unwrap();
                 assert!(active == Some(1) || active == Some(2), "active became {active:?}");
+            },
+        );
+    }
+
+    #[test]
+    fn powerCutDuringFaultChangeKeepsOldOrNew() {
+        sweep(
+            |flash| {
+                setActive(flash, Some(1)).unwrap();
+                setFaults(flash, 7).unwrap();
+            },
+            |flash| setFaults(flash, 8),
+            |flash| {
+                let faults = readFaults(flash).unwrap();
+                assert!(faults == 7 || faults == 8, "faults became {faults}");
+                assert_eq!(readActive(flash), Ok(Some(1)));
             },
         );
     }
