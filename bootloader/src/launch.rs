@@ -5,9 +5,12 @@
 //!   2  GPIOA+GPIOB  0x400A0000 16 KB  read + write, XN
 //!   3  UART0        0x40108000  8 KB  read + write, XN
 //! Flash (keys, other images), bootloader RAM, FLASHCTL, SYSCTL, TRNG, MPU: unreachable.
+//! Privilege is dropped via SVC + exception return (see SVCall).
 
 use crate::mmio::Reg;
 use core::hint::black_box;
+use core::sync::atomic::{AtomicBool, Ordering};
+use cortex_m_rt::exception;
 use toybl_format::CODE_SIZE;
 
 pub const IMAGE_CODE: usize = 0x2020_6000;
@@ -103,34 +106,55 @@ pub fn launch(entryOffset: u16) -> ! {
     cortex_m::asm::dsb();
     cortex_m::asm::isb();
 
-    // Thumb code: bit 0 of a branch target must be 1.
-    let entry = (IMAGE_CODE + entryOffset) as u32 | 1;
-    let stackTop = IMAGE_STACK_TOP as u32;
+    // Privilege is dropped by an exception return, not by writing CONTROL in
+    // thread mode: after that write, the next instruction would be fetched
+    // from bootloader flash, which the MPU (rightly) forbids. Instead, fake an
+    // exception frame on the image stack and return "into" the image.
+    let frame = IMAGE_STACK_TOP - FRAME_WORDS * 4;
+    let entry = (IMAGE_CODE + entryOffset) as u32; // frame PC: bit 0 clear
+    for (index, value) in [0, 0, 0, 0, 0, 0, entry, XPSR_THUMB].into_iter().enumerate() {
+        // r0, r1, r2, r3, r12, lr (0: a returning image faults), pc, xPSR
+        // SAFETY: inside the image stack, which no Rust variable uses.
+        unsafe { core::ptr::write_volatile((frame + 4 * index) as *mut u32, value) };
+    }
+    LAUNCH_ARMED.store(true, Ordering::SeqCst);
+    // SAFETY: SVCall below finishes the launch and never returns here.
+    unsafe { core::arch::asm!("msr psp, {0}", "svc #0", in(reg) frame as u32, options(noreturn)) }
+}
 
-    // SAFETY: verified image, MPU confined, never returns to Rust.
+const FRAME_WORDS: usize = 8;
+const XPSR_THUMB: u32 = 1 << 24;
+const EXC_RETURN_THREAD_PSP: u32 = 0xFFFF_FFFD;
+
+/// Set only by launch(), so an image calling `svc` itself gets a reset.
+static LAUNCH_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Second half of launch(), in handler mode (still privileged): set nPRIV,
+/// zero r4-r11, and exception-return to thread mode on PSP. The hardware pops
+/// the frame and starts at the entry point, already unprivileged.
+#[exception]
+unsafe fn SVCall() {
+    if !LAUNCH_ARMED.load(Ordering::SeqCst) {
+        crate::fatal();
+    }
+    LAUNCH_ARMED.store(false, Ordering::SeqCst);
+    // SAFETY: the frame on PSP was built by launch(); nothing returns here.
     unsafe {
         core::arch::asm!(
-            "msr psp, r0",       // image stack pointer
-            "movs r0, #3",       // CONTROL: SPSEL=1 (use PSP), nPRIV=1 (unprivileged)
-            "msr control, r0",
-            "isb",               // the new CONTROL takes effect here
-            // Zero all but r1; LR = 0 so a returning image faults.
-            "movs r0, #0",
-            "movs r2, #0",
-            "movs r3, #0",
-            "movs r4, #0",
-            "movs r5, #0",
-            "movs r6, #0",
-            "movs r7, #0",
-            "mov r8, r0",
-            "mov r9, r0",
-            "mov r10, r0",
-            "mov r11, r0",
-            "mov r12, r0",
-            "mov lr, r0",
-            "bx r1",
-            in("r0") stackTop,
-            in("r1") entry,
+            "movs r1, #1",       // CONTROL.nPRIV = 1
+            "msr control, r1",
+            "isb",
+            "movs r1, #0",
+            "mov r4, r1",
+            "mov r5, r1",
+            "mov r6, r1",
+            "mov r7, r1",
+            "mov r8, r1",
+            "mov r9, r1",
+            "mov r10, r1",
+            "mov r11, r1",
+            "bx r0",
+            in("r0") EXC_RETURN_THREAD_PSP,
             options(noreturn),
         );
     }

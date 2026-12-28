@@ -74,10 +74,15 @@ macro_rules! fail {
 
 /// open_native gives the concrete port type, so no Box<dyn SerialPort>.
 fn openPort(path: &str) -> serialport::TTYPort {
-    serialport::new(path, BAUD_RATE)
+    let port = serialport::new(path, BAUD_RATE)
         .timeout(REPLY_TIMEOUT)
         .open_native()
-        .unwrap_or_else(|error| fail!("can't open {path}: {error}"))
+        .unwrap_or_else(|error| fail!("can't open {path}: {error}"));
+    // Drop bytes the OS buffered earlier (e.g. an image's output), or they'd
+    // be read as the reply.
+    serialport::SerialPort::clear(&port, serialport::ClearBuffer::Input)
+        .unwrap_or_else(|error| fail!("can't clear {path}: {error}"));
+    port
 }
 
 /// Read a signed image file: exactly IMAGE_SIZE bytes, no Vec.

@@ -1,10 +1,13 @@
 //! LP-MSPM0L2228 LaunchPad: reset cause, recovery button, LED, TRNG.
 //!
-//!   LED1  PA0  (PINCM1)   open-drain, active low (J2 on, J12 pull-up)
-//!   S3    PB8  (PINCM29)  button to GND, internal pull-up, pressed = 0
+//! Labels as printed on our board (TI's READMEs number them differently):
+//!   LED3  PA0  (PINCM1)   open-drain, active low (J2 on, J12 pull-up)
+//!   S2    PB8  (PINCM29)  button to GND, internal pull-up, pressed = 0
+//!   S3    reset (NRST)
+//!   S1    PA18: BSL invoke. Held at reset it starts TI's ROM bootloader
+//!         instead of ours, so it is never used (NONMAIN disables BSL later).
 //!
-//! Recovery: hold S3 and press reset (S1). S2/PA18 is avoided because it is
-//! the BSL invoke pin and could start TI's ROM bootloader instead of ours.
+//! Recovery (tested on the board): hold S2, press and release S3.
 
 use crate::mmio::{pincm, powerUp, Reg, PINCM_CONNECTED, PINCM_FUNCTION_GPIO, PINCM_INPUT_ENABLE, PINCM_PULL_UP};
 use toybl_core::boot::ResetCause;
@@ -74,7 +77,7 @@ impl Board {
         }
     }
 
-    /// True if S3 is held down (every sample reads 0).
+    /// True if S2 (PB8) is held down (every sample reads 0).
     pub fn recoveryButtonHeld(&self) -> bool {
         let mut pressedCount = 0;
         for _ in 0..BUTTON_SAMPLES {
@@ -86,7 +89,7 @@ impl Board {
         pressedCount == BUTTON_SAMPLES
     }
 
-    /// LED1 is active low: driving the pin low turns it on.
+    /// LED3 is active low: driving the pin low turns it on.
     pub fn ledOn(&self) {
         gpio(GPIOA, DOUTCLR).write(LED_PIN);
     }

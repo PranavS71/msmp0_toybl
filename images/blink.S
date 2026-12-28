@@ -1,4 +1,4 @@
-@ Test image: blink LED1 (PA0) forever. The bootloader already made PA0 an
+@ Test image: blink LED3 (PA0) forever. The bootloader already made PA0 an
 @ output. Position-independent (PC-relative loads only).
 
     .syntax unified

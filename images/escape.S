@@ -11,7 +11,7 @@ _start:
     movs  r0, #0                @ address 0x0: bank 0, bootloader + keys
     ldr   r1, [r0]              @ must fault here
     ldr   r0, =0x400A12B0       @ only reached if isolation failed:
-    movs  r1, #1                @ blink LED1 as a loud warning
+    movs  r1, #1                @ blink LED3 as a loud warning
 toggle:
     str   r1, [r0]
     ldr   r2, =800000
