@@ -5,8 +5,8 @@
 //!   - Both runs must agree on result, header and decrypted code, else FaultDetected.
 //!   - A flow counter proves every stage ran exactly once.
 //! The flow total is returned as a seal (SEAL_OK) for the infective jump.
-//! Not covered here: DFA on Ascon itself, checking the compiler kept both runs.
 
+use crate::secure::SecureBool;
 use crate::{verifyImage, VerifyError};
 use core::hint::black_box;
 use toybl_format::header::Header;
@@ -142,12 +142,13 @@ fn crossCheckedSealed(
         }
     };
 
-    if codeDifference == 0 {
-        flow.step(STAGE_CODE_AGREES);
-    }
+    // No branch to skip: if the codes differ, error() is nonzero and the
+    // stage adds a wrong amount, so the seal (and the jump address) is wrong.
+    let codesAgree = SecureBool::isZero(u32::from(codeDifference));
+    flow.step(STAGE_CODE_AGREES ^ codesAgree.error());
 
     // Re-check in a different form so one skipped branch isn't enough.
-    if black_box(codeDifference) != 0 || !flow.reached(FLOW_EXPECTED) {
+    if !codesAgree.isTrue() || black_box(codeDifference) != 0 || !flow.reached(FLOW_EXPECTED) {
         code.zeroize();
         return Err(VerifyError::FaultDetected);
     }

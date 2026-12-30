@@ -4,35 +4,38 @@
 //! can't execute (the MPU lets it execute only its 1 KB code area), so the
 //! CPU faults instead of running anything.
 //!
-//! YOUR JOB: infectiveEntry. Check: `cargo test -p toybl-verify infective`.
-//!
-//! Rules for your code:
-//!   - No `if` / `match` / `?` / early return on the seal or the offset.
-//!     A branch is exactly what a glitch skips. Use arithmetic and bit
-//!     operations only (wrapping_*, ^, |, &, >>, as).
-//!   - Correct inputs: return codeBase + entryOffset.
-//!   - ANY wrong seal (even one flipped bit), an odd offset or an offset
-//!     >= CODE_SIZE: return an address outside codeBase..codeBase+CODE_SIZE.
-//!
-//! Hints:
-//!   - diff = seal ^ SEAL_OK is 0 only for the good seal.
-//!   - For x != 0, (x | x.wrapping_neg()) has its top bit set; for x == 0 it's 0.
-//!     Shifting that right by 31 gives a branch-free "is nonzero" (1 or 0).
-//!   - Combine "seal is wrong" and "offset is bad" into one 0/1 value, then
-//!     turn it into a big jump away from the code area (codeBase is
-//!     0x2020_6000; what does adding 0x8000_0000 do to it?).
-//!
-//! Question to answer in your code:
-//!   - launch.rs still has its explicit `if` check too. Why keep both?
+//! Rules: no `if` / `match` / early return on the seal or offset (a branch
+//! is exactly what a glitch skips). Good inputs give codeBase + entryOffset;
+//! any wrong seal, odd offset or offset >= CODE_SIZE gives an address
+//! outside the code area.
 
 use crate::harden::SEAL_OK;
+use crate::secure::isNonzero;
 use toybl_format::CODE_SIZE;
 
 /// The address to start the image at: codeBase + entryOffset if `seal` is
 /// SEAL_OK and the offset is valid, an unexecutable address otherwise.
 pub fn infectiveEntry(codeBase: u32, entryOffset: u16, seal: u32) -> u32 {
-    todo!()
+    let offset = u32::from(entryOffset);
+    // Each is 1 when something is wrong, 0 when fine. No comparisons, so
+    // the compiler has nothing to turn into a conditional branch.
+    let sealBad = isNonzero(seal ^ SEAL_OK);
+    let oddBad = offset & 1;
+    // offset - CODE_SIZE wraps to a huge value (top bit set) only when
+    // offset < CODE_SIZE; the top bit inverted is "out of range".
+    let rangeBad = (offset.wrapping_sub(CODE_SIZE as u32) >> 31) ^ 1;
+    let bad = sealBad | oddBad | rangeBad;
+    // bad = 1 moves the address by 2 GB: 0x2020_6xxx becomes 0xA020_6xxx.
+    // The image runs unprivileged, and that's outside all four of its MPU
+    // regions, so the very first instruction fetch faults.
+    codeBase.wrapping_add(offset).wrapping_add(bad.wrapping_mul(0x8000_0000))
 }
+
+// Why launch.rs keeps its explicit `if` as well: the two defences fail in
+// different ways. A glitch can skip the `if`, but then the address is still
+// poisoned; a glitch can corrupt the arithmetic, but then the `if` (with a
+// separate copy of the offset) still catches a bad offset. Beating both
+// takes two well-timed glitches in one boot, behind random delays.
 
 #[cfg(test)]
 mod tests {

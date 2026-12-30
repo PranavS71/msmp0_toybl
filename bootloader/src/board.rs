@@ -37,6 +37,13 @@ const PULL_UP_SETTLE_CYCLES: u32 = 32_000;
 // SYSCTL reset cause (hw_sysctl_mspm0l122x_l222x.h). Reading it clears it.
 const RSTCAUSE: usize = SYSCTL + 0x1220;
 const RSTCAUSE_ID_MASK: u32 = 0x1F;
+
+// Brown-out threshold (same header). The default (BORMIN) only resets near
+// 1.6 V; levels 1-3 raise an NMI (our handler resets) at a higher voltage.
+const BORTHRESHOLD: usize = SYSCTL + 0x1308;
+const BORCLRCMD: usize = SYSCTL + 0x130C;
+const BOR_LEVEL_3: u32 = 3; // highest; drop to 2 if a healthy 3.3 V board resets
+const BORCLRCMD_GO: u32 = 0xC700_0001; // key C7h + GO: apply LEVEL
 const RST_BOOT_NRST: u32 = 0x0C; // reset button pressed < 1 s
 const RST_BOOT_SW: u32 = 0x0D;
 const RST_SYS_SW: u32 = 0x1B; // SYSRESETREQ, what our own fatal() does
@@ -62,6 +69,16 @@ impl Board {
 
         pincm(BUTTON_PINCM).write(PINCM_CONNECTED | PINCM_FUNCTION_GPIO | PINCM_INPUT_ENABLE | PINCM_PULL_UP);
         cortex_m::asm::delay(PULL_UP_SETTLE_CYCLES);
+
+        // Supply dips that are too long or too deep to be a clean glitch
+        // (slow under-volting) reset us instead of running at a voltage the
+        // CPU wasn't designed for. Nanosecond crowbar glitches are faster
+        // than the BOR circuit; the double verify and seal handle those.
+        // SAFETY: BORTHRESHOLD and BORCLRCMD are SYSCTL registers.
+        unsafe {
+            Reg::at(BORTHRESHOLD).write(BOR_LEVEL_3);
+            Reg::at(BORCLRCMD).write(BORCLRCMD_GO);
+        }
         board
     }
 

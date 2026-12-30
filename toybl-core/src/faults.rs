@@ -1,8 +1,6 @@
 //! Fault counter: every detected glitch attempt makes the next attempt wait
 //! longer, so an attack that needs thousands of tries takes weeks, not hours.
 //!
-//! YOUR JOB: penaltyMs and guardedVerify. Check: `cargo test -p toybl-core faults`.
-//!
 //! The count is pessimistic: +1 is written BEFORE verifying and taken back
 //! only after a clean attempt. An attacker who cuts power right after a
 //! glitch (to stop it being recorded) is counted anyway.
@@ -27,7 +25,13 @@ pub const MAX_PENALTY_MS: u32 = 600_000;
 ///   each fault after that                 -> double, up to MAX_PENALTY_MS
 /// Must never overflow or panic, even for faults = u32::MAX.
 pub fn penaltyMs(faults: u32) -> u32 {
-    todo!()
+    if faults < FREE_FAULTS {
+        return 0;
+    }
+    // FIRST_PENALTY_MS << 10 is already past the cap, so cap the shift
+    // first: shifting by 32 or more would overflow (panic in debug).
+    let doublings = (faults - FREE_FAULTS).min(10);
+    (FIRST_PENALTY_MS << doublings).min(MAX_PENALTY_MS)
 }
 
 /// Run `verify` under the fault counter:
@@ -38,16 +42,22 @@ pub fn penaltyMs(faults: u32) -> u32 {
 ///   5. if the result is NOT Err(FaultDetected), write the old count back
 ///      (if that write fails, ignore it: a too-high count is the safe side)
 ///   6. return verify's result unchanged
-///
-/// Questions to answer in your code:
-///   - Why must a failed read or a failed +1 write refuse to verify?
-///   - Why is a bad signature (Err(BadSignature)) not counted as a fault?
 pub fn guardedVerify<T>(
     flash: &mut impl Flash,
     wait: &mut impl FnMut(u32),
     verify: impl FnOnce() -> Result<T, VerifyError>,
 ) -> Result<T, VerifyError> {
-    todo!()
+    let Ok(count) = readFaults(flash) else {return Err(VerifyError::FaultDetected);};
+    wait(penaltyMs(count));
+    if setFaults(flash, count.saturating_add(1)).is_err() {return Err(VerifyError::FaultDetected);}
+
+    let result = verify();
+
+    if !matches!(result, Err(VerifyError::FaultDetected)) {
+        // Failing here leaves the count one too high: the safe side.
+        let _ = setFaults(flash, count);
+    }
+    result
 }
 
 #[cfg(test)]

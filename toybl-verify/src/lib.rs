@@ -2,13 +2,14 @@
 //! can never disagree. Glitch hardening is in harden.rs.
 //!
 //! Known gap: ascon-aead 0.6.1 can't wipe its internal key copy without `std`.
-//! We wipe our own copies; the board will use a masked Ascon core instead.
+//! We wipe our own copies.
 
 #![no_std]
 #![allow(non_snake_case)]
 
 pub mod harden;
 pub mod infective;
+pub mod secure;
 
 use ascon_aead::aead::{AeadInOut, KeyInit};
 use ascon_aead::{AsconAead128, AsconAead128Key, AsconAead128Nonce, AsconAead128Tag};

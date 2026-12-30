@@ -10,6 +10,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
+/// Print an error and exit.
+macro_rules! fail {
+    ($($message:tt)*) => {{
+        eprintln!("error: {}", format_args!($($message)*));
+        std::process::exit(1)
+    }};
+}
+
 fn keyDir() -> PathBuf {
     // "~" isn't expanded, so build the path from $HOME.
     let home = std::env::var("HOME").expect("HOME not set");
@@ -26,6 +34,13 @@ fn writeNewSecret(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn keygen() {
+    // Check both first: failing on the second file after writing the first
+    // would leave a mismatched pair (new signing key, old master key).
+    for name in ["signing.key", "ascon-master.key"] {
+        if keyDir().join(name).exists() {
+            fail!("{} already exists; refusing to overwrite keys", keyDir().join(name).display());
+        }
+    }
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).expect("failed to get random bytes");
 
@@ -61,14 +76,6 @@ const USAGE: &str = "usage:
   host-tool list   <port>
   host-tool upload <port> <image.img>
   host-tool run    <port> <imageId>";
-
-/// Print an error and exit.
-macro_rules! fail {
-    ($($message:tt)*) => {{
-        eprintln!("error: {}", format_args!($($message)*));
-        std::process::exit(1)
-    }};
-}
 
 /// open_native gives the concrete port type, so no Box<dyn SerialPort>.
 fn openPort(path: &str) -> serialport::TTYPort {

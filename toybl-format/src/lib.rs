@@ -4,6 +4,9 @@
 pub mod header;
 pub mod protocol;
 
+#[cfg(test)]
+mod fuzz;
+
 pub const MAGIC: u32 = 0x4C42_5954; // "TYBL" when stored little-endian
 pub const FORMAT_VERSION: u16 = 1;
 pub const HEADER_SIZE: usize = 32;
