@@ -39,27 +39,21 @@ pub enum BootAction {
 pub fn findBootable(flash: &impl Flash, imageId: u32) -> Option<BootTarget> {
     let slot = newestSlot(flash, imageId).ok()??;
     let floor = readFloor(flash, imageId).ok()?;
-    if let Ok(SlotState::Live { version, .. }) = slotState(flash, slot) {
-        if version >= floor {
-            return Some(BootTarget {
-                slot,
-                imageId,
-                minVersion: floor,
-            });
-        }
+    match slotState(flash, slot) {
+        Ok(SlotState::Live { version, .. }) if version >= floor => Some(BootTarget { slot, imageId, minVersion: floor }),
+        _ => None,
     }
-    None
 }
 
 pub fn bootDecision(flash: &mut impl Flash, cause: ResetCause, buttonHeld: bool) -> BootAction {
     // The only way to Run: warm reset, button not held, an image was
     // running, and it can still be found. Everything else falls through.
-    if cause == ResetCause::Warm && !buttonHeld {
-        if let Ok(Some(imageId)) = readActive(flash) {
-            if let Some(target) = findBootable(flash, imageId) {
-                return BootAction::Run(target);
-            }
-        }
+    if cause == ResetCause::Warm
+        && !buttonHeld
+        && let Ok(Some(imageId)) = readActive(flash)
+        && let Some(target) = findBootable(flash, imageId)
+    {
+        return BootAction::Run(target);
     }
     // Bootloader mode: forget the running image, so a plain reset from
     // here stays in bootloader mode. If this write fails we still go there.

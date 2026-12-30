@@ -47,8 +47,8 @@ const POWER_STARTUP_CYCLES: u32 = 16;
 /// # Safety
 /// `base` must be the base address of an MSPM0 peripheral with a GPRCM block.
 pub unsafe fn powerUp(base: usize) {
-    let rstctl = Reg::at(base + RSTCTL);
-    let pwren = Reg::at(base + PWREN);
+    // SAFETY: the caller guarantees base has a GPRCM block at these offsets.
+    let (rstctl, pwren) = unsafe { (Reg::at(base + RSTCTL), Reg::at(base + PWREN)) };
     rstctl.write(RSTCTL_KEY | RSTCTL_RESET_STICKY_CLEAR | RSTCTL_RESET_ASSERT);
     pwren.write(PWREN_KEY | PWREN_ENABLE);
     cortex_m::asm::delay(POWER_STARTUP_CYCLES);

@@ -126,7 +126,7 @@ impl Flash for BankOneFlash {
 
     fn erase(&mut self, address: u32) -> Result<(), FlashError> {
         checkRange(address, SECTOR_SIZE)?;
-        if address % SECTOR != 0 {
+        if !address.is_multiple_of(SECTOR) {
             return Err(FlashError::Misaligned);
         }
         runCommand(COMMAND_ERASE | SIZE_SECTOR, address, None)?;
@@ -138,16 +138,16 @@ impl Flash for BankOneFlash {
 
     fn write(&mut self, address: u32, data: &[u8]) -> Result<(), FlashError> {
         checkRange(address, data.len())?;
-        if address % WORD_SIZE as u32 != 0 || data.len() % WORD_SIZE != 0 {
+        if !address.is_multiple_of(WORD_SIZE as u32) || !data.len().is_multiple_of(WORD_SIZE) {
             return Err(FlashError::Misaligned);
         }
         // Refuse if any target byte isn't erased, like MockFlash (retireSlot relies on this).
         if !isErased(address, data.len()) {
             return Err(FlashError::NotErased);
         }
-        for (wordAddress, word) in (address..).step_by(WORD_SIZE).zip(data.chunks_exact(WORD_SIZE)) {
-            let low = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
-            let high = u32::from_le_bytes([word[4], word[5], word[6], word[7]]);
+        for (wordAddress, &[a, b, c, d, e, f, g, h]) in (address..).step_by(WORD_SIZE).zip(data.as_chunks::<WORD_SIZE>().0) {
+            let low = u32::from_le_bytes([a, b, c, d]);
+            let high = u32::from_le_bytes([e, f, g, h]);
             runCommand(COMMAND_PROGRAM | SIZE_ONE_WORD, wordAddress, Some([low, high]))?;
         }
         // Read back: a write that "passed" but stored something else is a failure.

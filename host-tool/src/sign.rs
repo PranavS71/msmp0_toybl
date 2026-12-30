@@ -34,9 +34,7 @@ fn readCode(path: &str) -> ([u8; CODE_SIZE], usize) {
 
     // Fill with UDF #0 so running past the real code faults instead of sliding on.
     let mut code = [0u8; CODE_SIZE];
-    for pair in code.chunks_exact_mut(2) {
-        pair.copy_from_slice(&[0x00, 0xDE]);
-    }
+    code.as_chunks_mut::<2>().0.fill([0x00, 0xDE]);
     code[..length].copy_from_slice(&bytes[..length]);
     (code, length)
 }

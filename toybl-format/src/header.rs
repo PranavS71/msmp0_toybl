@@ -29,7 +29,7 @@ impl Header {
         }
 
         let entryOffset = u16::from_le_bytes([bytes[6], bytes[7]]);
-        if entryOffset % 2 != 0 || entryOffset as usize >= CODE_SIZE {
+        if !entryOffset.is_multiple_of(2) || entryOffset as usize >= CODE_SIZE {
             return Err(ParseError::BadEntryOffset);
         }
 

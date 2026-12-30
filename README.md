@@ -1,148 +1,265 @@
-# toybl
+# toybl: a secure bootloader for the MSPM0L2228
 
-A small secure bootloader for the TI MSPM0L2228 (Cortex-M0+), written in `no_std` Rust from the registers up, with no HAL. It accepts firmware images from an untrusted PC over UART, and only ever runs code that is signed, encrypted for this device, newer than anything it has run before, and confined by the MPU. The whole design assumes the attacker has read every line of this repo and owns a voltage glitcher.
+toybl is a secure bootloader I wrote in Rust for the TI **MSPM0L2228** (Arm Cortex-M0+), running on the LP-MSPM0L2228 LaunchPad. Its job is simple to state: accept firmware images from a PC over UART, store up to eight of them in flash, and run one, but **only** if the image is genuine, unmodified, not an old version, and kept away from everything it shouldn't touch.
 
-Built as practice for the eCTF "toy bootloader" task on an LP-MSPM0L2228 LaunchPad.
+I built it as practice for the eCTF "toy bootloader" task. It is written `no_std`, directly on the chip's registers (no HAL), and nothing in the project uses a heap: no `Vec`, `Box` or `String`, not even in the PC tool.
+
+**What it does:**
+- Verifies every image with an **Ed25519 signature** and decrypts it with **Ascon-AEAD128**.
+- **Atomic updates:** a power cut during an update never destroys the last good image.
+- **Rollback protection:** per-image `u32` versions that can only go up.
+- **Isolation:** images run unprivileged, fenced in by the MPU.
+- **Resets:**
+  - Pressing reset while an image runs restarts that image at its entry point.
+  - A button combination returns to bootloader mode.
+  - A freshly flashed board starts in bootloader mode.
+- **Glitch hardening:** several layers of defence against voltage glitching.
 
 ---
 
-## The threat model, and what answers it
+## Project layout
 
-| The attacker can... | toybl's answer |
-|---|---|
-| Send any bytes over UART | Length checked before payload, CRC, timeouts; every parser is total (no panics) |
-| Modify an image in transit | Ed25519 over all 1072 signed bytes, then an Ascon-AEAD128 tag |
-| Install their own code | Only the holder of `signing.key` can produce a valid signature |
-| Replay an old, signed, vulnerable image | Per-image version floors that only go up, stored in a power-cut-safe log |
-| Read images off the wire | Code is encrypted with a per-image key derived from a device master key |
-| Pull the power mid-update | Write-new-then-retire-old with a spare slot; repair finishes interrupted installs |
-| Run a malicious (or glitched) image | Unprivileged, 4 MPU regions, no access to flash, keys or system control |
-| Glitch the CPU to skip a check | Ten layers, below; the last one makes a skipped check jump into a fault |
-| Read the source | Fine. Only the two key files are secret, and they never enter the repo |
-
-## Layout
+The project is a Cargo workspace. All the security decisions live in three small `no_std` library crates, which I can test on my PC. The `bootloader` crate only connects them to the hardware.
 
 ```text
-toybl-format   image header, frame format, CRC-16             no_std, shared with the PC
-toybl-verify   verifyImage, double-run hardening, seal,       no_std
-               secure booleans, infective jump
-toybl-core     flash trait + mock, slots, record logs,         no_std, all tested on the PC
-               install/repair, boot decision, commands,
-               fault counter
-bootloader     registers: UART0, FLASHCTL, TRNG, GPIO, MPU;    the firmware
-               launch; main loop; build.rs bakes in the keys
-host-tool      keygen, sign, ping, list, upload, run           PC side, still no Vec/Box/String
-images         blink.S, hello.S, escape.S + build.sh            test images in Thumb assembly
+toybl/
+├── toybl-format/        shared formats (used by the board and the PC tool)
+│   ├── header.rs        image header layout and parser
+│   └── protocol.rs      UART frame format, commands, statuses, CRC-16
+├── toybl-verify/        image verification
+│   ├── lib.rs           verifyImage: signature, version, decryption
+│   ├── harden.rs        double verification, flow counter, seal
+│   ├── secure.rs        glitch-resistant booleans
+│   └── infective.rs     branch-free computation of the jump address
+├── toybl-core/          storage and decision logic
+│   ├── flash.rs         Flash trait (+ a mock flash for tests)
+│   ├── slots.rs         the 9 image slots and their markers
+│   ├── records.rs       append-only logs: version floors, active image, fault count
+│   ├── install.rs       atomic install and repair
+│   ├── boot.rs          what to do at reset
+│   ├── commands.rs      handles Ping / List / Upload / Run
+│   └── faults.rs        fault counter and penalty delay
+├── bootloader/          the firmware itself
+│   ├── main.rs          startup, boot path, command loop, fault handlers
+│   ├── launch.rs        MPU setup and the unprivileged jump into an image
+│   ├── board.rs         LED, recovery button, reset cause, TRNG, brown-out
+│   ├── uart.rs          UART0 driver with timeouts
+│   ├── flashDriver.rs   flash erase/program driver for the storage area
+│   ├── mmio.rs          volatile register access, power-up, pin mux
+│   ├── memory.x         linker memory map
+│   └── flash.sh         build and program the board with OpenOCD
+├── host-tool/           the PC side
+│   ├── main.rs          command-line entry: keygen, sign, ping, list, upload, run
+│   ├── sign.rs          builds, encrypts and signs an image, then self-checks it
+│   ├── link.rs          sends frames and reads CRC-checked replies
+│   └── commands.rs      the four UART commands
+└── images/              example images in Thumb assembly
+    ├── blink.S          blinks LED3
+    ├── hello.S          prints a message over UART
+    ├── escape.S         tries to read flash (must be stopped by the MPU)
+    └── build.sh         assembles, signs and encrypts the examples
 ```
 
-The split is deliberate. Everything that makes a security decision lives in the three library crates and runs against `MockFlash`, which can cut the power after any number of operations. The `bootloader` crate is only the hardware plumbing around them. The board crates are `#![no_std]`, and nothing in the repo allocates.
+---
 
-## Image format
+## The image format
 
-One image is always 1136 bytes: no variable lengths to get wrong.
+Every image is exactly **1136 bytes**. A fixed size means there are no length fields for an attacker to play with.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | Magic `"TYBL"` |
+| 4 | 2 | Format version |
+| 6 | 2 | Entry offset (even, inside the code) |
+| 8 | 4 | Image ID (0–7) |
+| 12 | 4 | Version |
+| 16 | 16 | Random nonce |
+| 32 | 1024 | Encrypted code |
+| 1056 | 16 | Ascon authentication tag |
+| 1072 | 64 | Ed25519 signature over bytes 0–1071 |
+
+The image's code is always 1 KB of Thumb machine code, which runs from a fixed address in SRAM (`0x20206000`).
+
+---
+
+## Encryption and signatures
+
+Two algorithms protect each image, and they are checked in a fixed order.
+
+**1. Ed25519 signature (authenticity).**
+- The signature covers the header, the encrypted code and the tag: bytes 0–1071.
+- Only someone with the signing key can produce a valid one; the bootloader holds just the public key.
+- I use `verify_strict`, which also rejects weak public keys and alternative encodings of the same signature.
+- This step answers "who made this image?"
+
+**2. Ascon-AEAD128 (confidentiality and integrity).**
+- Ascon is the NIST lightweight-cryptography standard, designed for small chips like this one.
+- The code is encrypted, so the firmware can't be read off the UART wire.
+- The 32-byte header is passed as *associated data*: it isn't encrypted, but any change to it breaks the tag.
+- This step answers "is this exactly what was encrypted, for this device?"
+
+**Per-image keys.** Each image is decrypted with its own key, derived from a device master key. The derived key is the Ascon tag of an empty message, computed with the image's random nonce and with `"TYBL-KDF"` plus the image ID as associated data. Two images therefore never share a key, even with the same master key.
+
+**Why the signature comes first.** The bootloader never decrypts anything the signer didn't produce. An attacker can't feed chosen ciphertexts into Ascon, which is what fault attacks on a cipher (DFA) need.
+
+**Wiping secrets.** If any check fails, the output buffer is wiped (`zeroize`), so no partly decrypted code is left behind.
+
+**On the PC.** The host tool encrypts and signs with the same code, then runs the bootloader's own `verifyImage` on the result before saving it. If the PC accepts an image, the board will too.
+
+---
+
+## What happens when the board starts
+
+This is the path through `bootloader/src/main.rs` from reset onwards.
 
 ```text
- 0  magic "TYBL"        4    ┐
- 4  format version      2    │
- 6  entry offset        2    │ header (associated data for Ascon)
- 8  image id 0..7       4    │
-12  version u32         4    │
-16  nonce              16    ┘
-32  code             1024    Ascon-AEAD128 ciphertext
-1056 tag               16
-1072 signature         64    Ed25519 over bytes 0..1072
+reset
+  │
+  ├─ Board::init          power GPIO, LED off, button with pull-up, brown-out level
+  ├─ resetCause()         power-on or warm reset? (read once: the register clears)
+  ├─ recoveryButtonHeld() S2 sampled 8 times, must be pressed every time
+  ├─ Trng::init           hardware random generator, used for random delays
+  ├─ Uart::init           115200 baud, 8N1
+  │
+  ├─ bootDecision()
+  │    Run an image only if ALL of these hold:
+  │      • it was a warm reset (reset button / software reset)
+  │      • the recovery button is not held
+  │      • an image was running before the reset
+  │      • that image still exists and is not below its version floor
+  │    otherwise → bootloader mode
+  │
+  ├─ Run path:   loadForLaunch → hardened verify into image RAM → launch()
+  │              (if it no longer verifies: forget it, go to bootloader mode)
+  │
+  └─ Bootloader mode: LED3 on, commandLoop()
+        receive frame → handleCommand → send reply → (launch if Run succeeded)
 ```
 
-- **Signature first, decryption second.** Ascon never sees a ciphertext the signer didn't produce, which closes off differential fault analysis on the cipher.
-- **Per-image keys.** imageKey = Ascon tag of an empty message under the master key, with the image's nonce and `"TYBL-KDF" ‖ imageId` as associated data.
-- **The full 1 KB is authenticated,** so there is no unchecked padding that could hold executable bytes.
+**Bootloader mode.** The loop reads one frame at a time:
+- It waits for the sync byte, then reads the 4-byte header and checks the length *before* reading the payload, then checks the CRC.
+- Timeouts drop half-received frames, so the loop always resynchronises.
 
-## Storage: surviving a power cut
+**Upload** (`installImage` in `toybl-core/src/install.rs`):
+1. Finish any interrupted earlier install (`repair`).
+2. Parse the header. Refuse it if the version isn't above the stored floor.
+3. Find the spare slot.
+4. Run the hardened verification under the fault counter.
+5. Write the image into the spare slot, then a `TBLDONE!` marker after it.
+6. Raise the version floor.
+7. Mark the old copy `TBLOLD!!`.
 
-Bank 1 of flash, `0x20000`–`0x257FF`:
+A power cut between any two steps leaves either the old image or the new one complete. The next install's `repair` step finishes the job.
 
-```text
-0x20000  slot 0 │ slot 1 │ ... │ slot 8      9 × 2 KB: 8 images + 1 always-spare
-0x24800  floor log   (2 sectors)             per-image version floors
-0x25000  active log  (2 sectors)             running image id, fault count
-```
+**Run** (`handleCommand`):
+1. Find the newest copy of the requested image.
+2. Read it from flash and verify it again, because flash may have changed since the upload.
+3. Check that the signed header names the image that was asked for.
+4. Record it as the active image, so a reset comes back to it.
+5. Reply `Ok`, then launch.
 
-**An install never overwrites anything:**
-1. Write the new image into the spare slot.
-2. Write a `TBLDONE!` marker after it.
-3. Raise the floor.
-4. Write `TBLOLD!!` into the old copy.
-
-If the power is cut at any point, the old copy, the new copy or both are still complete. `repair()` finishes a half-done install (floor first) before the next one starts.
-
-**The logs are append-only records,** each with its own check value. When a sector fills, the live state is compacted into the other sector under a higher generation number. Then the old sector is erased.
-
-**Torn writes.** These are read through the uncorrected flash alias (`0x00400000 + address`), so a torn word reads as garbage instead of raising an ECC NMI.
-
-**Proven on the board:** 37 power cuts were timed across mid-erase, post-erase and mid-write. No image was ever lost, versions only rose, torn slots were reused, and the newest image booted afterwards.
-
-## Boot and launch
-
-| At reset | Result |
-|---|---|
-| Power-on, or any reset cause not explicitly recognised | Bootloader mode |
-| S2 held while S3 is pressed | Bootloader mode |
-| No active image, or it no longer verifies | Bootloader mode, and the record is cleared |
-| Warm reset while an image was running | Re-verify and restart it at its entry point |
-
-**Launching an image:**
-1. Decrypt into `0x20206000`.
+**Launch** (`bootloader/src/launch.rs`):
+1. Compute the entry address from the verification seal (see glitch hardening).
 2. Wipe the image's stack.
 3. Program the MPU:
 
-   | Region | Base | Size | Image access |
+   | Region | Address | Size | The image may... |
    |---|---|---|---|
-   | code | `0x20206000` | 1 KB | read + execute |
-   | stack | `0x20207000` | 4 KB | read/write, execute-never |
-   | GPIOA+B | `0x400A0000` | 16 KB | read/write, execute-never |
-   | UART0 | `0x40108000` | 8 KB | read/write, execute-never |
+   | Code | `0x20206000` | 1 KB | read, execute |
+   | Stack | `0x20207000` | 4 KB | read, write (no execute) |
+   | GPIOA + GPIOB | `0x400A0000` | 16 KB | read, write (no execute) |
+   | UART0 | `0x40108000` | 8 KB | read, write (no execute) |
 
-   PRIVDEFENA is set, so the bootloader keeps the full memory map.
-4. Write a fake exception frame onto the image stack.
-5. Execute `svc`. The handler sets `CONTROL.nPRIV`, zeroes r4–r11 and exception-returns to thread mode on PSP. The CPU pops the frame and lands on the entry point, already unprivileged.
+4. Build a fake exception frame on the image's stack, with the entry address as the return PC.
+5. Execute `svc`. The `SVCall` handler sets `CONTROL.nPRIV` (unprivileged), clears registers r4–r11, and *returns from the exception* onto the image's stack. The CPU pops the frame and starts the image, already unprivileged.
 
-An image that calls `svc` itself gets a reset. An image that touches anything outside its regions faults, which wipes image RAM, forgets the image and drops back to bootloader mode.
+From its first instruction, the image can't see the bootloader, the keys, the other images, the flash controller or the system registers. If it tries, it faults. The `HardFault` handler then wipes image RAM, forgets the active image and resets into bootloader mode.
+
+---
+
+## Storage
+
+Images and state are kept in flash bank 1, separate from the bootloader in bank 0.
+
+| Area | Address | What it holds |
+|---|---|---|
+| Slots | `0x20000`–`0x247FF` | 9 slots × 2 KB: up to 8 images plus one spare, so an update never overwrites anything |
+| Floor log | `0x24800`–`0x24FFF` | The lowest version allowed for each image (rollback protection) |
+| Active log | `0x25000`–`0x257FF` | Which image is running, and the fault count |
+
+**How the logs work** (`records.rs`):
+- They are append-only. Each entry is one 8-byte flash word: a kind, an image ID, a 32-bit value and a 16-bit check.
+- When a sector fills, the current state is copied into the other sector under a higher generation number, and only then is the old sector erased.
+- Torn or half-written entries fail their check and are ignored, so the logs always hold the last complete state.
+- Version floors only ever go up.
+
+---
 
 ## Glitch hardening
 
-| Layer | Mechanism |
+A voltage glitch can make the CPU skip or corrupt a single instruction, for example the branch that says "signature bad, refuse". These are the measures I took against that:
+
+1. **Double verification.** The full check (signature, version, decryption, tag) runs twice, and each run waits a random delay from the hardware TRNG first. One glitch can corrupt at most one run, and the random timing makes it hard to hit the same instruction twice.
+2. **Cross-checking.** Both runs must agree on the result, the parsed header and every decrypted byte. Any disagreement is treated as an attack (`FaultDetected`).
+3. **Flow counter.** Each stage of the verification adds its own random-looking constant to a counter. The final total proves that every stage ran exactly once. Skipping or repeating a stage gives the wrong total.
+4. **Secure booleans.** Instead of 0/1, "true" and "false" are 32-bit patterns that differ in every bit. A single flipped bit, or a register cleared to zero, can't turn false into true.
+5. **Branch-free result mixing.** The "both decryptions match" result is added into the counter arithmetically, with no `if` for a glitch to skip.
+6. **Infective jump.** The counter's final value (the *seal*) is used to compute the image's entry address, with arithmetic only. A correct seal gives the real entry point. A wrong one adds 2 GB to the address, which lands outside every MPU region, so the first instruction fetch faults instead of running anything.
+7. **Independent re-check.** `launch` also checks the entry offset with a normal `if`, on a separate copy. Getting past both this and the infective jump takes two precise glitches in the same boot.
+8. **Fault counter with penalties.** A +1 is written to flash *before* each verification and removed only after a clean attempt, so cutting the power right after a glitch still counts it. After two free faults, each detected fault costs a delay: 1 second, doubling up to 10 minutes. If the counter can't be read or written, the bootloader refuses to verify at all. Bad signatures are not counted, so random junk on the UART can't lock the board.
+9. **Brown-out detection.** The supply threshold is raised to its highest level, so a slow under-volt resets the chip instead of letting it run out of spec.
+10. **Fail-safe handlers.** Every fault, NMI and panic wipes image RAM and resets, and never prints why. The panic handler ignores its message, so the binary contains no source paths or error strings.
+11. **Checked compiler output.** I read the release assembly to confirm the optimiser kept both verification runs, the seal comparison and the branch-free jump.
+
+---
+
+## UART protocol
+
+Every message is a frame: `[0xA5] [kind] [length, u16 LE] [payload] [CRC-16, LE]`, sent at 115200 baud, 8N1.
+
+| Command | Kind | Payload | Reply |
+|---|---|---|---|
+| Ping | `P` | none | `"TYBL"` + format version |
+| List | `L` | none | version of each of the 8 images, or empty |
+| Upload | `U` | one 1136-byte image | status |
+| Run | `R` | 1 byte: image ID | status, then the image starts |
+
+| Status | Meaning |
 |---|---|
-| 1 | The whole verification runs **twice**, each run after a **TRNG-random delay** |
-| 2 | The two runs must agree on the result, the header and every decrypted byte |
-| 3 | A **flow counter** adds an odd-looking constant per stage; skipping or repeating any stage changes the total |
-| 4 | **Secure booleans**: true is `0x3CA5965A`, false is its complement; anything else is false |
-| 5 | The "codes agree" result is mixed into the flow total **without a branch** |
-| 6 | The flow total is the **seal**. The jump address is computed from it with arithmetic only; a wrong seal adds 2 GB, outside every MPU region, so the first fetch faults |
-| 7 | `launch` re-checks the entry offset with an explicit `if` on a separate copy. Defeating layers 6 and 7 together needs two glitches in one boot |
-| 8 | **Pessimistic fault counter**: +1 is written to flash *before* verifying and removed only after a clean attempt. After 2 free faults, each one costs 1 s, doubling to a 10-minute cap. A counter that can't be read or written refuses to verify |
-| 9 | **Brown-out threshold** raised to level 3, so slow under-volting resets the chip |
-| 10 | The release build's assembly was checked: both verification calls, the seal compare and the branch-free jump all survive LTO |
+| `K` | Ok |
+| `F` | Bad frame (sync, unknown command, CRC) |
+| `N` | Wrong length for the command |
+| `M` | Header doesn't parse |
+| `O` | Version not above the floor |
+| `R` | Rejected (any failure once verification starts) |
+| `W` | Flash operation failed |
+| `S` | No free slot |
+| `E` | No such image |
 
-Bad signatures are **not** counted as faults. A bad signature means the chip did its job, and counting it would let anyone lock the board up by sending junk. Only a disagreement between the two runs counts, and an honest image can never cause one.
+Once verification has started, every failure gives the same `R`, so the PC learns nothing about which check failed.
 
-## Using it
+---
 
-**Prerequisites:**
-- `rustup target add thumbv6m-none-eabi`
-- OpenOCD with `board/ti/mspm0-launchpad.cfg`
+## Building and running
+
+**Requirements:**
+- Rust with the `thumbv6m-none-eabi` target
+- OpenOCD
 - `arm-none-eabi-binutils`
+- An LP-MSPM0L2228
+
+**Steps:**
 
 ```sh
-mkdir -m 700 ~/.toybl-keys
-cargo run -p host-tool -- keygen          # once; refuses if keys already exist
-cd bootloader && ./flash.sh && cd ..      # build + flash; starts in bootloader mode
-./images/build.sh                         # blink=0, hello=1, escape=2 at version 1
+cargo run -p host-tool -- keygen            # one-time key generation
+cd bootloader && ./flash.sh && cd ..        # build and flash; board starts in bootloader mode
+./images/build.sh                           # build the example images
 
 H="cargo run -q -p host-tool --"
 $H ping   /dev/ttyACM0
 $H upload /dev/ttyACM0 images/build/hello.tbl
 $H list   /dev/ttyACM0
-$H run    /dev/ttyACM0 1                  # "hello from a toybl image" on the UART
+$H run    /dev/ttyACM0 1
 ```
 
 **Signing your own code** (at most 1024 bytes, linked at `0x20206000`):
@@ -151,47 +268,33 @@ $H run    /dev/ttyACM0 1                  # "hello from a toybl image" on the UA
 $H sign code.bin <imageId> <version> <entryOffset> out.tbl
 ```
 
-**`flash.sh` options:** `./flash.sh --wipe-images` also erases every slot and record.
+**Board buttons:**
 
-**Protocol:** `A5 | kind | len u16 | payload | crc16`, at 115200 8N1.
-- Commands: `P` ping, `L` list, `U` upload, `R` run.
-- Once verification has started, every failure is reported as the single status `R`, so the host learns nothing about which check failed.
+| Action | Result |
+|---|---|
+| S3 (reset) while an image runs | The image is verified again and restarts at its entry point |
+| Hold S2, press and release S3 | Back to bootloader mode |
 
-## Things the hardware taught me
+**Tests:** `cargo test --workspace` runs the host tests. They cover:
+- every single-byte change to an image being rejected
+- simulated glitches in either verification run
+- power cuts at every flash step of an install
+- rollback and replay attempts
+- the fault-counter rules
+- bad seals never producing a valid jump
 
-- **SRAM starts at `0x20200000`, not `0x20000000`.** The usual Cortex-M assumption puts the stack in unmapped memory. The real map came from TI's SDK headers.
-- **You can't drop privilege in thread mode from protected code.** The first launch wrote `CONTROL.nPRIV` and branched. It hard-faulted with PC on the `isb` right after the `msr`: the next fetch from bootloader flash was already unprivileged, and the MPU blocked it. That led to the SVC + exception-return launch.
-- **The silkscreen beats the README.** On this board, S1 (PA18) held at reset enters TI's ROM BSL (PC around `0x0100233A` in the debugger), S2 is PB8 and S3 is NRST. Recovery became "hold S2, tap S3".
-- **A debugger reset is a warm reset.** OpenOCD resets through SYSRESETREQ, which the bootloader reads as "restart the running image", so a fresh flash wasn't landing in bootloader mode. `flash.sh` now clears the active-image log on every flash.
-- **`RSTCAUSE` clears when read.** It's read once at boot, and any cause not explicitly recognised is treated as power-on, the safe choice.
-- **Each flash command needs its own unprotect.** `CMDWEPROTA`/`B` re-arm after every command, so the driver clears exactly the target sector each time. It also refuses to program words that aren't erased.
-- **Stale UART bytes break the first command.** The host clears the port's input buffer on open, and the board drains the line before replying to a bad frame.
-- **Brown-out levels 1–3 raise an NMI, not a reset.** The NMI handler performs the reset.
-- **The panic handler never touches `PanicInfo`,** so LTO strips every file path and message from the binary. That was confirmed with `strings` on the flashed image.
+---
 
 ## Status
 
-**Done and verified on hardware:**
+Everything above is implemented and tested on the LaunchPad:
 - upload, list and run
-- restart on reset, and recovery with S2 + S3
-- bootloader mode after flashing
-- MPU escape blocked
-- atomic updates under power cuts
-- rollback, replay and tampered images refused
-- glitch layers active without disturbing normal use
+- restart on reset, recovery with the buttons, and bootloader mode after flashing
+- the MPU stopping the escape image
+- 37 timed power cuts during updates without ever losing an image
+- old, replayed and tampered images refused
+- the glitch defences active without getting in the way of normal use
 
-**Host tests:** `cargo test --workspace` runs about 100 tests:
-- every byte of an image changed one at a time
-- simulated glitches in either verification run
-- power-cut sweeps over every install, log and compaction step
-- the fault-counter policy
-- every single-bit flip of the seal leaving the code area
-
-**Left:**
-1. A voltage-glitch campaign with a ChipWhisperer Husky.
-2. Fresh keys, then `cargo clean` (`target/` holds the generated key constants).
-3. Lock NONMAIN to disable SWD and the BSL. This is irreversible, which is why it's last.
-
-## Keys
-
-Create `~/.toybl-keys` with mode 700, then `host-tool keygen` writes `signing.key` and `ascon-master.key` into it (mode 600). `bootloader/build.rs` reads them at build time and generates the key constants into `target/`. The only keys in this repo are `TEST_ONLY` constants for unit tests, behind a feature the bootloader never enables.
+Still to do:
+- a voltage-glitch campaign against the board with a ChipWhisperer Husky
+- permanently disabling the debug port and the ROM bootloader in the chip's NONMAIN configuration, kept for last because it can't be undone

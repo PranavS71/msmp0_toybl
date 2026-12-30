@@ -35,6 +35,7 @@ pub trait Flash {
 }
 
 /// SIZE bytes of fake flash starting at address `base`.
+#[cfg(test)]
 #[derive(Clone)]
 pub struct MockFlash<const SIZE: usize> {
     base: u32,
@@ -45,6 +46,7 @@ pub struct MockFlash<const SIZE: usize> {
     dead: bool,
 }
 
+#[cfg(test)]
 impl<const SIZE: usize> MockFlash<SIZE> {
     /// New flash, fully erased (all 0xFF).
     pub fn new(base: u32) -> Self {
@@ -100,6 +102,7 @@ impl<const SIZE: usize> MockFlash<SIZE> {
     }
 }
 
+#[cfg(test)]
 impl<const SIZE: usize> Flash for MockFlash<SIZE> {
     fn read(&self, address: u32, buf: &mut [u8]) -> Result<(), FlashError> {
         let range = self.range(address, buf.len())?;
@@ -126,7 +129,7 @@ impl<const SIZE: usize> Flash for MockFlash<SIZE> {
     fn write(&mut self, address: u32, data: &[u8]) -> Result<(), FlashError> {
         // Validate first, so a bad request fails with its real error and
         // doesn't use up a planned power cut.
-        if data.is_empty() || data.len() % WORD_SIZE != 0 || address as usize % WORD_SIZE != 0 {
+        if data.is_empty() || !data.len().is_multiple_of(WORD_SIZE) || !(address as usize).is_multiple_of(WORD_SIZE) {
             return Err(FlashError::Misaligned);
         }
         let range = self.range(address, data.len())?;

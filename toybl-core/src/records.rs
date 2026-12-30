@@ -434,8 +434,8 @@ mod tests {
             raiseFloor(&mut flash, id as u32, step).unwrap();
             setActive(&mut flash, Some(step % 8)).unwrap();
         }
-        for id in 0..IMAGE_IDS {
-            assert_eq!(readFloor(&flash, id as u32), Ok(expected[id]));
+        for (id, &floor) in expected.iter().enumerate() {
+            assert_eq!(readFloor(&flash, id as u32), Ok(floor));
         }
         assert_eq!(readActive(&flash), Ok(Some(400 % 8)));
         let (_, generation, _) = FLOOR_LOG.scan(&flash).unwrap().current.unwrap();

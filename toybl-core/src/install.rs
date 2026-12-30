@@ -50,13 +50,13 @@ pub fn installImage(
     }
     let minVersion = floor.checked_add(1).ok_or(InstallError::OldVersion)?;
 
-    let slotpath = findSpareSlot(flash)
+    let spareSlot = findSpareSlot(flash)
         .map_err(|_| InstallError::FlashFailed)?
         .ok_or(InstallError::NoFreeSlot)?;
     verify(image, minVersion).map_err(|_| InstallError::Rejected)?;
-    writeImage(flash, slotpath, image).map_err(|_| InstallError::FlashFailed)?;
+    writeImage(flash, spareSlot, image).map_err(|_| InstallError::FlashFailed)?;
     raiseFloor(flash, header.imageId, header.version).map_err(|_| InstallError::FlashFailed)?;
-    retireOthers(flash, header.imageId, slotpath).map_err(|_| InstallError::FlashFailed)?;
+    retireOthers(flash, header.imageId, spareSlot).map_err(|_| InstallError::FlashFailed)?;
     Ok(header)
 }
 
@@ -67,10 +67,10 @@ fn retireOthers(flash: &mut impl Flash, imageId: u32, keep: usize) -> Result<(),
         if slot == keep {
             continue;
         }
-        if let SlotState::Live { imageId: id, .. } = slotState(flash, slot)? {
-            if id == imageId {
-                retireSlot(flash, slot)?;
-            }
+        if let SlotState::Live { imageId: id, .. } = slotState(flash, slot)?
+            && id == imageId
+        {
+            retireSlot(flash, slot)?;
         }
     }
     Ok(())
@@ -97,10 +97,10 @@ pub fn repair(flash: &mut impl Flash) -> Result<(), InstallError> {
 fn countLive(flash: &impl Flash, imageId: u32) -> Result<usize, SlotError> {
     let mut liveCount = 0;
     for slot in 0..SLOT_COUNT {
-        if let SlotState::Live { imageId: id, .. } = slotState(flash, slot)? {
-            if id == imageId {
-                liveCount += 1;
-            }
+        if let SlotState::Live { imageId: id, .. } = slotState(flash, slot)?
+            && id == imageId
+        {
+            liveCount += 1;
         }
     }
     Ok(liveCount)

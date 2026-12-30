@@ -56,9 +56,9 @@ const REGIONS: [Region; 4] = [
 ];
 
 // A region must be a power of two, at least 256 bytes, aligned to its size.
-const _: () = assert!(CODE_SIZE.is_power_of_two() && IMAGE_CODE % CODE_SIZE == 0);
-const _: () = assert!(IMAGE_STACK_SIZE.is_power_of_two() && IMAGE_STACK % IMAGE_STACK_SIZE == 0);
-const _: () = assert!(GPIO_BLOCK % (16 * 1024) == 0 && UART_BLOCK % (8 * 1024) == 0);
+const _: () = assert!(CODE_SIZE.is_power_of_two() && IMAGE_CODE.is_multiple_of(CODE_SIZE));
+const _: () = assert!(IMAGE_STACK_SIZE.is_power_of_two() && IMAGE_STACK.is_multiple_of(IMAGE_STACK_SIZE));
+const _: () = assert!(GPIO_BLOCK.is_multiple_of(16 * 1024) && UART_BLOCK.is_multiple_of(8 * 1024));
 
 fn reg(address: usize) -> Reg {
     // SAFETY: address is one of the MPU registers above.

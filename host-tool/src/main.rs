@@ -43,18 +43,18 @@ fn keygen() {
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).expect("failed to get random bytes");
 
-    let mut amkey = [0u8; 16];
-    getrandom::fill(&mut amkey).expect("failed to get random bytes");
+    let mut masterKey = [0u8; 16];
+    getrandom::fill(&mut masterKey).expect("failed to get random bytes");
 
     writeNewSecret(&keyDir().join("signing.key"), &seed).expect("failed to write signing.key");
-    writeNewSecret(&keyDir().join("ascon-master.key"), &amkey)
+    writeNewSecret(&keyDir().join("ascon-master.key"), &masterKey)
         .expect("failed to write ascon-master.key");
     let signingKey = SigningKey::from_bytes(&seed);
     let publicKey = signingKey.verifying_key().to_bytes();
 
     // Wipe our copies; signingKey wipes itself on drop. Only the public key is printed.
     seed.zeroize();
-    amkey.zeroize();
+    masterKey.zeroize();
 
     print!("pub const PUBLIC_KEY: [u8; 32] = [");
     for byte in publicKey {
