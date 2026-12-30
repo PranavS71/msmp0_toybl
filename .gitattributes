@@ -1,0 +1,2 @@
+# memory.x is a linker script, not Sun RPC (GitHub guesses from the .x extension).
+*.x linguist-language=Linker-Script
