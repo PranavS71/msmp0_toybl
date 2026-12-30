@@ -38,8 +38,7 @@ const PULL_UP_SETTLE_CYCLES: u32 = 32_000;
 const RSTCAUSE: usize = SYSCTL + 0x1220;
 const RSTCAUSE_ID_MASK: u32 = 0x1F;
 
-// Brown-out threshold (same header). The default (BORMIN) only resets near
-// 1.6 V; levels 1-3 raise an NMI (our handler resets) at a higher voltage.
+// Brown-out threshold (same header). Levels 1-3 raise an NMI, which resets.
 const BORTHRESHOLD: usize = SYSCTL + 0x1308;
 const BORCLRCMD: usize = SYSCTL + 0x130C;
 const BOR_LEVEL_3: u32 = 3; // highest; drop to 2 if a healthy 3.3 V board resets
@@ -70,10 +69,8 @@ impl Board {
         pincm(BUTTON_PINCM).write(PINCM_CONNECTED | PINCM_FUNCTION_GPIO | PINCM_INPUT_ENABLE | PINCM_PULL_UP);
         cortex_m::asm::delay(PULL_UP_SETTLE_CYCLES);
 
-        // Supply dips that are too long or too deep to be a clean glitch
-        // (slow under-volting) reset us instead of running at a voltage the
-        // CPU wasn't designed for. Nanosecond crowbar glitches are faster
-        // than the BOR circuit; the double verify and seal handle those.
+        // Slow under-volting resets instead of running out of spec. Crowbar
+        // glitches are too fast for the BOR; the double verify covers those.
         // SAFETY: BORTHRESHOLD and BORCLRCMD are SYSCTL registers.
         unsafe {
             Reg::at(BORTHRESHOLD).write(BOR_LEVEL_3);

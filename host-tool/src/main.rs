@@ -34,8 +34,7 @@ fn writeNewSecret(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn keygen() {
-    // Check both first: failing on the second file after writing the first
-    // would leave a mismatched pair (new signing key, old master key).
+    // Check both first, so a failure can't leave a mismatched pair.
     for name in ["signing.key", "ascon-master.key"] {
         if keyDir().join(name).exists() {
             fail!("{} already exists; refusing to overwrite keys", keyDir().join(name).display());

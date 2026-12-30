@@ -33,7 +33,7 @@ use toybl_format::protocol::{
 };
 use toybl_format::IMAGE_SIZE;
 use toybl_core::faults::guardedVerify;
-use toybl_verify::harden::{verifyHardenedSealed, Verified};
+use toybl_verify::harden::{verifyHardened, Verified};
 use toybl_verify::VerifyError;
 use uart::Uart;
 
@@ -58,16 +58,15 @@ fn main() -> ! {
     commandLoop(&mut uart, &mut flash, &mut trng)
 }
 
-/// The full hardened verification under the fault counter, decrypting into
-/// the image's RAM. Returns the seal for the infective jump.
+/// Hardened verify under the fault counter, decrypting into image RAM.
 fn verifyIntoImageRam(trng: &mut Trng, image: &[u8; IMAGE_SIZE], minVersion: u32) -> Result<Verified, VerifyError> {
-    // Its own handle: callers may be holding the other one (handleCommand).
-    // The fault count is in a separate log from anything they touch.
+    // Own handle, since handleCommand holds the other; the fault count is in
+    // a log it doesn't touch.
     let mut faultFlash = BankOneFlash::new();
     guardedVerify(&mut faultFlash, &mut waitMs, || {
         // SAFETY: the only caller of imageCode(); the borrow ends with the verify.
         let code = unsafe { launch::imageCode() };
-        verifyHardenedSealed(image, &keys::PUBLIC_KEY, &keys::MASTER_KEY, minVersion, code, &mut || trng.randomDelay())
+        verifyHardened(image, &keys::PUBLIC_KEY, &keys::MASTER_KEY, minVersion, code, &mut || trng.randomDelay())
     })
 }
 
@@ -108,7 +107,7 @@ fn commandLoop(uart: &mut Uart, flash: &mut BankOneFlash, trng: &mut Trng) -> ! 
         };
         let payload = &frame[FRAME_HEADER_SIZE..FRAME_HEADER_SIZE + length];
 
-        // Only a passing verify sets the entry point and seal used by the launch.
+        // Only a passing verify sets the entry point and seal.
         let mut entry = None;
         let result = handleCommand(flash, command, payload, &mut reply, |image, minVersion| {
             verifyIntoImageRam(trng, image, minVersion).map(|Verified { header, seal }| {

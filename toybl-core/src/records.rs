@@ -72,13 +72,12 @@ pub fn readActive(flash: &impl Flash) -> Result<Option<u32>, RecordError> {
     Ok(ACTIVE_LOG.scan(flash)?.active)
 }
 
-/// Glitch attempts counted so far (see faults.rs). 0 if never set.
+/// Detected glitches so far (see faults.rs); 0 if never set.
 pub fn readFaults(flash: &impl Flash) -> Result<u32, RecordError> {
     Ok(ACTIVE_LOG.scan(flash)?.faults)
 }
 
-/// Set the fault count. Unlike floors it may go down (faults.rs takes back
-/// its pessimistic +1 after a clean attempt). Skips the write if unchanged.
+/// Unlike floors, the count may go down. Skips the write if unchanged.
 pub fn setFaults(flash: &mut impl Flash, count: u32) -> Result<(), RecordError> {
     let state = ACTIVE_LOG.scan(flash)?;
     if state.faults == count {

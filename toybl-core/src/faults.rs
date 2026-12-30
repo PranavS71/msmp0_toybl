@@ -1,60 +1,52 @@
-//! Fault counter: every detected glitch attempt makes the next attempt wait
-//! longer, so an attack that needs thousands of tries takes weeks, not hours.
+//! Fault counter: each detected glitch makes the next attempt wait longer,
+//! so an attack needing thousands of tries takes weeks, not hours.
 //!
-//! The count is pessimistic: +1 is written BEFORE verifying and taken back
-//! only after a clean attempt. An attacker who cuts power right after a
-//! glitch (to stop it being recorded) is counted anyway.
-//!
-//! Storage you already have (records.rs): readFaults, setFaults.
+//! Pessimistic: +1 is written before verifying and taken back only after a
+//! clean attempt, so cutting the power right after a glitch doesn't hide it.
 
 use crate::flash::Flash;
 use crate::records::{readFaults, setFaults};
 use toybl_verify::VerifyError;
 
-/// Faults allowed before any penalty (a rare natural fault, or an honest
-/// power cut during a boot, shouldn't slow a real user down).
+/// Free faults: a rare natural fault or an honest power cut costs nothing.
 pub const FREE_FAULTS: u32 = 2;
-/// Penalty for the first fault past the free ones; doubles after each one.
 pub const FIRST_PENALTY_MS: u32 = 1_000;
-/// The penalty stops growing here (10 minutes).
+/// 10 minutes.
 pub const MAX_PENALTY_MS: u32 = 600_000;
 
-/// How long to wait before an attempt, given the faults counted so far.
-///   faults < FREE_FAULTS                  -> 0
-///   faults == FREE_FAULTS                 -> FIRST_PENALTY_MS
-///   each fault after that                 -> double, up to MAX_PENALTY_MS
-/// Must never overflow or panic, even for faults = u32::MAX.
+/// 0 for the free faults, then 1 s doubling per fault, capped at 10 minutes.
 pub fn penaltyMs(faults: u32) -> u32 {
     if faults < FREE_FAULTS {
         return 0;
     }
-    // FIRST_PENALTY_MS << 10 is already past the cap, so cap the shift
-    // first: shifting by 32 or more would overflow (panic in debug).
+    // Cap the shift first: 1000 << 10 is already past the cap, and shifting
+    // by 32+ would overflow.
     let doublings = (faults - FREE_FAULTS).min(10);
     (FIRST_PENALTY_MS << doublings).min(MAX_PENALTY_MS)
 }
 
-/// Run `verify` under the fault counter:
-///   1. read the count; if that fails, don't verify: Err(FaultDetected)
-///   2. wait(penaltyMs(count))
-///   3. write count + 1 (saturating); if that fails, don't verify: Err(FaultDetected)
-///   4. run verify
-///   5. if the result is NOT Err(FaultDetected), write the old count back
-///      (if that write fails, ignore it: a too-high count is the safe side)
-///   6. return verify's result unchanged
+/// Run `verify` under the fault counter. Only FaultDetected counts: a bad
+/// signature means the chip worked, and counting it would let anyone lock
+/// the board out by sending junk over UART.
 pub fn guardedVerify<T>(
     flash: &mut impl Flash,
     wait: &mut impl FnMut(u32),
     verify: impl FnOnce() -> Result<T, VerifyError>,
 ) -> Result<T, VerifyError> {
-    let Ok(count) = readFaults(flash) else {return Err(VerifyError::FaultDetected);};
+    // A counter that can't be read or written is one the attacker has
+    // switched off: refuse rather than hand out free attempts.
+    let Ok(count) = readFaults(flash) else {
+        return Err(VerifyError::FaultDetected);
+    };
     wait(penaltyMs(count));
-    if setFaults(flash, count.saturating_add(1)).is_err() {return Err(VerifyError::FaultDetected);}
+    if setFaults(flash, count.saturating_add(1)).is_err() {
+        return Err(VerifyError::FaultDetected);
+    }
 
     let result = verify();
 
     if !matches!(result, Err(VerifyError::FaultDetected)) {
-        // Failing here leaves the count one too high: the safe side.
+        // If this fails the count stays one too high: the safe side.
         let _ = setFaults(flash, count);
     }
     result

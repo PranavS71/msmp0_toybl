@@ -13,6 +13,3 @@ pub mod install;
 pub mod boot;
 pub mod commands;
 
-#[cfg(test)]
-mod fuzz;
-

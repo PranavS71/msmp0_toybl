@@ -1,41 +1,27 @@
-//! Infective jump: the image's entry address is COMPUTED from the
-//! verification seal, with no branch deciding "good or bad". Skipping a
-//! check then doesn't give a valid jump, it gives an address the image
-//! can't execute (the MPU lets it execute only its 1 KB code area), so the
-//! CPU faults instead of running anything.
+//! Infective jump: the entry address is computed from the verification seal
+//! with no branch to skip. A wrong seal or bad offset gives an address the
+//! unprivileged image can't execute, so the CPU faults instead of running it.
 //!
-//! Rules: no `if` / `match` / early return on the seal or offset (a branch
-//! is exactly what a glitch skips). Good inputs give codeBase + entryOffset;
-//! any wrong seal, odd offset or offset >= CODE_SIZE gives an address
-//! outside the code area.
+//! launch.rs keeps an explicit `if` too: a glitch that skips the `if` still
+//! meets a poisoned address, and one that corrupts this arithmetic still
+//! meets the `if`. Beating both takes two glitches in one boot.
 
 use crate::harden::SEAL_OK;
 use crate::secure::isNonzero;
 use toybl_format::CODE_SIZE;
 
-/// The address to start the image at: codeBase + entryOffset if `seal` is
-/// SEAL_OK and the offset is valid, an unexecutable address otherwise.
+/// codeBase + entryOffset if the seal and offset are good, else an
+/// address outside the code area. Arithmetic only, no comparisons.
 pub fn infectiveEntry(codeBase: u32, entryOffset: u16, seal: u32) -> u32 {
     let offset = u32::from(entryOffset);
-    // Each is 1 when something is wrong, 0 when fine. No comparisons, so
-    // the compiler has nothing to turn into a conditional branch.
     let sealBad = isNonzero(seal ^ SEAL_OK);
     let oddBad = offset & 1;
-    // offset - CODE_SIZE wraps to a huge value (top bit set) only when
-    // offset < CODE_SIZE; the top bit inverted is "out of range".
+    // offset - CODE_SIZE has its top bit set exactly when offset is in range.
     let rangeBad = (offset.wrapping_sub(CODE_SIZE as u32) >> 31) ^ 1;
     let bad = sealBad | oddBad | rangeBad;
-    // bad = 1 moves the address by 2 GB: 0x2020_6xxx becomes 0xA020_6xxx.
-    // The image runs unprivileged, and that's outside all four of its MPU
-    // regions, so the very first instruction fetch faults.
-    codeBase.wrapping_add(offset).wrapping_add(bad.wrapping_mul(0x8000_0000))
+    // +2 GB: 0x2020_6xxx becomes 0xA020_6xxx, outside every MPU region.
+    codeBase.wrapping_add(offset).wrapping_add(bad << 31)
 }
-
-// Why launch.rs keeps its explicit `if` as well: the two defences fail in
-// different ways. A glitch can skip the `if`, but then the address is still
-// poisoned; a glitch can corrupt the arithmetic, but then the `if` (with a
-// separate copy of the offset) still catches a bad offset. Beating both
-// takes two well-timed glitches in one boot, behind random delays.
 
 #[cfg(test)]
 mod tests {

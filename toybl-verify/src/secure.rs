@@ -1,7 +1,5 @@
-//! Glitch-resistant booleans. A Rust `bool` is 0 or 1: one flipped bit, or a
-//! register a glitch clears, turns false into true. Here true and false are
-//! 32-bit patterns that differ in every bit, and every other value (what a
-//! glitch leaves behind) is treated as false.
+//! Glitch-resistant booleans. A `bool` turns true with one flipped bit; here
+//! true and false differ in all 32 bits, and any other value counts as false.
 
 use core::hint::black_box;
 
@@ -12,10 +10,8 @@ impl SecureBool {
     pub const TRUE: SecureBool = SecureBool(0x3CA5_965A);
     pub const FALSE: SecureBool = SecureBool(!0x3CA5_965A);
 
-    /// TRUE if x == 0, computed without a branch.
+    /// TRUE if x == 0, without a branch: -(0 or 1) is 0 or all-ones.
     pub fn isZero(x: u32) -> SecureBool {
-        // isNonzero is 0 or 1; negating gives 0 or all-ones, which flips
-        // every bit of TRUE into FALSE.
         SecureBool(Self::TRUE.0 ^ isNonzero(x).wrapping_neg())
     }
 
@@ -24,8 +20,7 @@ impl SecureBool {
         black_box(self.0) == Self::TRUE.0
     }
 
-    /// 0 for TRUE, nonzero for anything else: for mixing into a seal
-    /// without branching.
+    /// 0 for TRUE, nonzero otherwise: for mixing into a seal.
     pub fn error(self) -> u32 {
         self.0 ^ Self::TRUE.0
     }

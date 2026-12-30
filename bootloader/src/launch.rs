@@ -89,12 +89,10 @@ pub fn wipeImageRam() {
 
 /// Jump into the verified image. Never returns.
 pub fn launch(entryOffset: u16, seal: u32) -> ! {
-    // Computed from the seal with no branch: a skipped check upstream gives
-    // an address the image can't execute (see toybl-verify infective.rs).
+    // Branch-free from the seal (toybl-verify infective.rs).
     let entry = infectiveEntry(IMAGE_CODE as u32, entryOffset, seal);
     let entryOffset = usize::from(entryOffset);
-    // Re-check right before the jump against glitches; black_box stops the
-    // compiler removing it as already checked.
+    // Second, independent check; black_box stops the compiler dropping it.
     if black_box(entryOffset) >= CODE_SIZE || black_box(entryOffset) % 2 != 0 {
         crate::fatal();
     }
@@ -110,10 +108,8 @@ pub fn launch(entryOffset: u16, seal: u32) -> ! {
     cortex_m::asm::dsb();
     cortex_m::asm::isb();
 
-    // Privilege is dropped by an exception return, not by writing CONTROL in
-    // thread mode: after that write, the next instruction would be fetched
-    // from bootloader flash, which the MPU (rightly) forbids. Instead, fake an
-    // exception frame on the image stack and return "into" the image.
+    // Writing CONTROL here would fault on the next fetch from bootloader
+    // flash, so drop privilege by exception-returning into a fake frame.
     let frame = IMAGE_STACK_TOP - FRAME_WORDS * 4;
     for (index, value) in [0, 0, 0, 0, 0, 0, entry, XPSR_THUMB].into_iter().enumerate() {
         // r0, r1, r2, r3, r12, lr (0: a returning image faults), pc, xPSR
