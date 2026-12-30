@@ -4,9 +4,9 @@ mod link;
 mod sign;
 
 use ed25519_dalek::SigningKey;
-use std::fs::OpenOptions;
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
@@ -39,6 +39,12 @@ fn keygen() {
         if keyDir().join(name).exists() {
             fail!("{} already exists; refusing to overwrite keys", keyDir().join(name).display());
         }
+    }
+    if !keyDir().exists() {
+        DirBuilder::new()
+            .mode(0o700) // only you can enter it
+            .create(keyDir())
+            .unwrap_or_else(|error| fail!("can't create {}: {error}", keyDir().display()));
     }
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).expect("failed to get random bytes");

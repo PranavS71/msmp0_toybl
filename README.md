@@ -240,33 +240,37 @@ Once verification has started, every failure gives the same `R`, so the PC learn
 
 ---
 
-## Building and running
+## Using it
+
+You get a LaunchPad that already has toybl flashed on it, plus signed images (`.tbl` files). Your PC is treated as an **untrusted host**: it can upload and run the images it was given, but it can't create new ones or change them. Only the image signer holds the keys.
 
 **Requirements:**
-- Rust with the `thumbv6m-none-eabi` target
-- OpenOCD
-- `arm-none-eabi-binutils`
-- An LP-MSPM0L2228
+- Linux with Rust installed.
+- The LaunchPad connected over USB. Its UART usually shows up as `/dev/ttyACM0`.
 
-**Steps:**
+**Build the host tool:**
 
 ```sh
-cargo run -p host-tool -- keygen            # one-time key generation
-cd bootloader && ./flash.sh && cd ..        # build and flash; board starts in bootloader mode
-./images/build.sh                           # build the example images
-
-H="cargo run -q -p host-tool --"
-$H ping   /dev/ttyACM0
-$H upload /dev/ttyACM0 images/build/hello.tbl
-$H list   /dev/ttyACM0
-$H run    /dev/ttyACM0 1
+cargo build --release -p host-tool
+H=./target/release/host-tool
 ```
 
-**Signing your own code** (at most 1024 bytes, linked at `0x20206000`):
+**Commands:**
 
 ```sh
-$H sign code.bin <imageId> <version> <entryOffset> out.tbl
+$H ping   /dev/ttyACM0              # is the bootloader there?
+$H list   /dev/ttyACM0              # which images are installed, and their versions
+$H upload /dev/ttyACM0 hello.tbl    # install or update an image
+$H run    /dev/ttyACM0 1            # start image 1
 ```
+
+**Example images:**
+
+| Image | ID | What you should see |
+|---|---|---|
+| `blink.tbl` | 0 | LED3 blinks (jumper J2 fitted) |
+| `hello.tbl` | 1 | `hello from a toybl image` printed on the UART about once a second |
+| `escape.tbl` | 2 | Tries to read the bootloader's flash. The MPU stops it, and the board drops back to bootloader mode |
 
 **Board buttons:**
 
@@ -275,13 +279,18 @@ $H sign code.bin <imageId> <version> <entryOffset> out.tbl
 | S3 (reset) while an image runs | The image is verified again and restarts at its entry point |
 | Hold S2, press and release S3 | Back to bootloader mode |
 
-**Tests:** `cargo test --workspace` runs the host tests. They cover:
-- every single-byte change to an image being rejected
-- simulated glitches in either verification run
-- power cuts at every flash step of an install
-- rollback and replay attempts
-- the fault-counter rules
-- bad seals never producing a valid jump
+While an image runs, the bootloader doesn't answer on the UART. Use S2 + S3 to get back to it.
+
+**Things to try, and the reply to expect:**
+
+| Try this | Board replies |
+|---|---|
+| Upload a newer version of an image | `Ok` |
+| Upload an older version, or the same version again | `OldVersion` |
+| Change any byte of a `.tbl` file, then upload it | `Rejected` (or `BadFormat` / `OldVersion` if you changed the header) |
+| Upload a file that isn't exactly 1136 bytes | Refused by the host tool before sending |
+| Run an image ID that isn't installed | `NoImage` |
+| Pull the USB cable during an upload | The previous version is still installed afterwards |
 
 ---
 
