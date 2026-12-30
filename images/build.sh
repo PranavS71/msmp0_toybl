@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Assemble each test image (<name>.bin, max 1024 bytes), then sign and
-# encrypt it into <name>.tbl with the host tool. Entry offset 0 = _start.
-#   ./build.sh            blink (id 0), hello (id 1), escape (id 2), version 1
-#   VERSION=2 ./build.sh  same, version 2 (to test updates)
+# Assemble, sign and encrypt the test images into build/<name>.tbl.
+#   ./build.sh            version 1
+#   VERSION=2 ./build.sh  version 2 (to test updates)
 set -euo pipefail
 cd "$(dirname "$0")"
 VERSION="${VERSION:-1}"

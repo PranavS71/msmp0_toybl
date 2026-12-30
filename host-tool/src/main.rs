@@ -10,7 +10,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
-/// Print an error and exit.
 macro_rules! fail {
     ($($message:tt)*) => {{
         eprintln!("error: {}", format_args!($($message)*));
@@ -19,7 +18,6 @@ macro_rules! fail {
 }
 
 fn keyDir() -> PathBuf {
-    // "~" isn't expanded, so build the path from $HOME.
     let home = std::env::var("HOME").expect("HOME not set");
     PathBuf::from(home).join(".toybl-keys")
 }
@@ -27,14 +25,14 @@ fn keyDir() -> PathBuf {
 fn writeNewSecret(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
-        .create_new(true) // fails if the file exists: never overwrite a key
-        .mode(0o600) // only you can read it
+        .create_new(true) // never overwrite a key
+        .mode(0o600)
         .open(path)?;
     file.write_all(bytes)
 }
 
 fn keygen() {
-    // Check both first, so a failure can't leave a mismatched pair.
+    // Check both first so a failure can't leave a mismatched pair.
     for name in ["signing.key", "ascon-master.key"] {
         if keyDir().join(name).exists() {
             fail!("{} already exists; refusing to overwrite keys", keyDir().join(name).display());
@@ -42,7 +40,7 @@ fn keygen() {
     }
     if !keyDir().exists() {
         DirBuilder::new()
-            .mode(0o700) // only you can enter it
+            .mode(0o700)
             .create(keyDir())
             .unwrap_or_else(|error| fail!("can't create {}: {error}", keyDir().display()));
     }
@@ -58,7 +56,7 @@ fn keygen() {
     let signingKey = SigningKey::from_bytes(&seed);
     let publicKey = signingKey.verifying_key().to_bytes();
 
-    // Wipe our copies; signingKey wipes itself on drop. Only the public key is printed.
+    // signingKey wipes itself on drop.
     seed.zeroize();
     masterKey.zeroize();
 
@@ -71,7 +69,7 @@ fn keygen() {
 
 /// Must match the bootloader's UART setup (uart.rs).
 const BAUD_RATE: u32 = 115_200;
-/// An upload verifies twice and writes flash, so allow plenty of time.
+/// Uploads verify twice and write flash.
 const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const USAGE: &str = "usage:
@@ -82,20 +80,17 @@ const USAGE: &str = "usage:
   host-tool upload <port> <image.img>
   host-tool run    <port> <imageId>";
 
-/// open_native gives the concrete port type, so no Box<dyn SerialPort>.
 fn openPort(path: &str) -> serialport::TTYPort {
     let port = serialport::new(path, BAUD_RATE)
         .timeout(REPLY_TIMEOUT)
         .open_native()
         .unwrap_or_else(|error| fail!("can't open {path}: {error}"));
-    // Drop bytes the OS buffered earlier (e.g. an image's output), or they'd
-    // be read as the reply.
+    // Stale buffered bytes (e.g. an image's output) would be read as the reply.
     serialport::SerialPort::clear(&port, serialport::ClearBuffer::Input)
         .unwrap_or_else(|error| fail!("can't clear {path}: {error}"));
     port
 }
 
-/// Read a signed image file: exactly IMAGE_SIZE bytes, no Vec.
 fn readImageFile(path: &str) -> [u8; toybl_format::IMAGE_SIZE] {
     use std::io::Read;
     let mut file = std::fs::File::open(path).unwrap_or_else(|error| fail!("{path}: {error}"));
@@ -109,7 +104,6 @@ fn readImageFile(path: &str) -> [u8; toybl_format::IMAGE_SIZE] {
     image
 }
 
-/// ping / list / upload / run: open the port, do the command, print the answer.
 fn talk(command: &str) {
     let mut args = std::env::args().skip(2);
     let portPath = args.next().unwrap_or_else(|| fail!("{USAGE}"));

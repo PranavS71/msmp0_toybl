@@ -11,17 +11,15 @@ use ascon_aead::{AsconAead128, AsconAead128Key, AsconAead128Nonce};
 use ascon_aead::aead::{AeadInOut, KeyInit};
 use ed25519_dalek::{Signer, SigningKey};
 
-/// Read the compiled ASM, reject bad sizes, and pad with UDF traps.
-/// Returns the padded code and the real code length before padding.
+/// Read the code, check its size, pad with UDF traps; returns (code, real length).
 fn readCode(path: &str) -> ([u8; CODE_SIZE], usize) {
-    // One byte bigger than allowed: if it fills, the file is too big.
     let mut file = std::fs::File::open(path).expect("failed to open code file");
     let mut bytes = [0u8; CODE_SIZE + 1];
     let mut length = 0;
     loop {
         let n = file.read(&mut bytes[length..]).expect("failed to read code file");
         if n == 0 {
-            break; // end of file, or buffer full
+            break;
         }
         length += n;
     }
@@ -32,14 +30,14 @@ fn readCode(path: &str) -> ([u8; CODE_SIZE], usize) {
         panic!("code is {length} bytes; must be 2..={CODE_SIZE} and even");
     }
 
-    // Fill with UDF #0 so running past the real code faults instead of sliding on.
+    // UDF #0 padding: running past the real code faults instead of sliding on.
     let mut code = [0u8; CODE_SIZE];
     code.as_chunks_mut::<2>().0.fill([0x00, 0xDE]);
     code[..length].copy_from_slice(&bytes[..length]);
     (code, length)
 }
 
-/// Build the 32-byte header with a fresh random nonce, checked with parse.
+/// 32-byte header with a fresh random nonce, checked with parse.
 fn buildHeader(imageId: u32, version: u32, entryOffset: u16) -> [u8; HEADER_SIZE] {
     let mut header = [0u8; HEADER_SIZE];
     header[0..4].copy_from_slice(&MAGIC.to_le_bytes());
@@ -49,7 +47,6 @@ fn buildHeader(imageId: u32, version: u32, entryOffset: u16) -> [u8; HEADER_SIZE
     header[12..16].copy_from_slice(&version.to_le_bytes());
     getrandom::fill(&mut header[16..32]).expect("failed to get random bytes");
 
-    // If our own tool makes a header the device would reject, stop now.
     let parsed = Header::parse(&header).expect("built an invalid header");
     assert_eq!(parsed.entryOffset, entryOffset);
     assert_eq!(parsed.imageId, imageId);
@@ -58,7 +55,7 @@ fn buildHeader(imageId: u32, version: u32, entryOffset: u16) -> [u8; HEADER_SIZE
 }
 
 
-/// Read a key from ~/.toybl-keys. The file must be exactly N bytes.
+/// Read an exactly-N-byte key from ~/.toybl-keys.
 fn loadSecret<const N: usize>(name: &str) -> [u8; N] {
     let path = crate::keyDir().join(name);
     let mut file = std::fs::File::open(&path).expect("failed to open key file");
@@ -76,7 +73,6 @@ fn loadSecret<const N: usize>(name: &str) -> [u8; N] {
     key
 }
 
-/// Encrypt the code in place with the image key; returns the tag.
 fn encryptCode(imageKey: &[u8; 16], header: &[u8; HEADER_SIZE], code: &mut [u8; CODE_SIZE]) -> [u8; TAG_SIZE] {
     let cipher = AsconAead128::new(&AsconAead128Key::from(*imageKey));
     let nonceBytes: [u8; 16] = header[16..32].try_into().unwrap();
@@ -88,14 +84,12 @@ fn encryptCode(imageKey: &[u8; 16], header: &[u8; HEADER_SIZE], code: &mut [u8; 
     tag.into()
 }
 
-/// Ed25519 signature over bytes 0-1071 of the image.
 fn signImage(signingKey: &[u8; 32], signed: &[u8; SIGNED_SIZE]) -> [u8; SIGNATURE_SIZE] {
     SigningKey::from_bytes(signingKey).sign(signed).to_bytes()
 }
 
 
 pub fn run() {
-    // skip(2) jumps over "host-tool" and "sign".
     let mut args = std::env::args().skip(2);
     let mut nextArg = || args.next().unwrap_or_else(|| usage());
 
@@ -118,9 +112,9 @@ pub fn run() {
     let mut code = code;
     let mut masterKey = loadSecret::<16>("ascon-master.key");
     let mut imageKey = deriveImageKey(&masterKey, &header);
-    masterKey.zeroize(); // most valuable key: wipe it as soon as it's used
+    masterKey.zeroize(); // most valuable key: wipe immediately
 
-    let originalCode = code; // compared after the self-check
+    let originalCode = code;
     let tag = encryptCode(&imageKey, &header, &mut code);
     imageKey.zeroize();
 
@@ -138,13 +132,11 @@ pub fn run() {
 
     selfCheck(&image, &publicKey, version, &originalCode);
 
-    // The image isn't secret, so a normal write is fine (and may replace an old one).
     std::fs::write(&outPath, image).expect("failed to write output file");
     println!("wrote {IMAGE_SIZE} bytes to {outPath}");
 }
 
-/// Check the image with the bootloader's own verification code before
-/// writing it: if this passes, the board's logic accepts it too.
+/// Verify with the bootloader's own code before writing, so the board accepts it too.
 fn selfCheck(
     image: &[u8; IMAGE_SIZE],
     publicKey: &[u8; 32],

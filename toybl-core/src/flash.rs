@@ -22,15 +22,13 @@ pub enum FlashError {
     CommandFailed,
 }
 
-/// Everything the storage logic needs from flash. The real L2228 driver and
-/// MockFlash both implement this, so the logic can't tell them apart.
+/// What the storage logic needs from flash; implemented by the L2228 driver and MockFlash.
 pub trait Flash {
     /// Read `buf.len()` bytes starting at `address`. Any alignment.
     fn read(&self, address: u32, buf: &mut [u8]) -> Result<(), FlashError>;
     /// Erase the whole sector starting at `address` back to 0xFF.
     fn erase(&mut self, address: u32) -> Result<(), FlashError>;
-    /// Write `data` at `address`. Both must be multiples of 8 bytes,
-    /// and every target byte must already be erased.
+    /// Write `data` at `address`: 8-byte aligned and sized, target already erased.
     fn write(&mut self, address: u32, data: &[u8]) -> Result<(), FlashError>;
 }
 
@@ -58,21 +56,18 @@ impl<const SIZE: usize> MockFlash<SIZE> {
         }
     }
 
-    /// Cut the power during the next erase/write after `n` more succeed.
-    /// The interrupted operation is left half done, like the real chip.
+    /// Cut power during the erase/write after `n` more succeed; that one is left half done.
     pub fn powerCutAfter(&mut self, n: usize) {
         self.operationsLeft = Some(n);
     }
 
-    /// Power comes back: operations work again. Flash keeps whatever
-    /// state the cut left behind, half-written data included.
+    /// Restore power; flash keeps whatever the cut left behind.
     pub fn powerOn(&mut self) {
         self.dead = false;
         self.operationsLeft = None;
     }
 
-    /// Index range in `memory` for `address` + `length`, or OutOfRange.
-    /// checked_* stops the sum wrapping around.
+    /// Index range in `memory`, or OutOfRange; checked math so it can't wrap.
     fn range(&self, address: u32, length: usize) -> Result<core::ops::Range<usize>, FlashError> {
         let start = address.checked_sub(self.base).ok_or(FlashError::OutOfRange)? as usize;
         let end = start.checked_add(length).ok_or(FlashError::OutOfRange)?;
@@ -82,8 +77,7 @@ impl<const SIZE: usize> MockFlash<SIZE> {
         Ok(start..end)
     }
 
-    /// Count one erase/write against the power-cut budget.
-    /// Returns true if this operation is the one that gets cut.
+    /// Count one erase/write; true if this is the one that gets cut.
     fn cutNow(&mut self) -> Result<bool, FlashError> {
         if self.dead {
             return Err(FlashError::PowerCut);
@@ -127,8 +121,7 @@ impl<const SIZE: usize> Flash for MockFlash<SIZE> {
 
     /// If the power is cut: only the first half of the 8-byte words get written.
     fn write(&mut self, address: u32, data: &[u8]) -> Result<(), FlashError> {
-        // Validate first, so a bad request fails with its real error and
-        // doesn't use up a planned power cut.
+        // Validate first so a bad request doesn't use up a planned power cut.
         if data.is_empty() || !data.len().is_multiple_of(WORD_SIZE) || !(address as usize).is_multiple_of(WORD_SIZE) {
             return Err(FlashError::Misaligned);
         }
@@ -175,7 +168,7 @@ mod tests {
         let mut buf = [0u8; 8];
         flash.read(BASE + 16, &mut buf).unwrap();
         assert_eq!(buf, [1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(readByte(&flash, BASE + 15), ERASED); // neighbours untouched
+        assert_eq!(readByte(&flash, BASE + 15), ERASED);
         assert_eq!(readByte(&flash, BASE + 24), ERASED);
     }
 
@@ -210,8 +203,8 @@ mod tests {
         flash.write(BASE + SECTOR_SIZE as u32, &[0; 8]).unwrap();
         flash.erase(BASE).unwrap();
         assert_eq!(readByte(&flash, BASE), ERASED);
-        assert_eq!(readByte(&flash, BASE + SECTOR_SIZE as u32), 0); // next sector untouched
-        flash.write(BASE, &[7; 8]).unwrap(); // writable again
+        assert_eq!(readByte(&flash, BASE + SECTOR_SIZE as u32), 0);
+        flash.write(BASE, &[7; 8]).unwrap();
     }
 
     #[test]
@@ -229,7 +222,7 @@ mod tests {
         assert_eq!(flash.read(end - 4, &mut buf), Err(FlashError::OutOfRange));
         assert_eq!(flash.write(end, &[0; 8]), Err(FlashError::OutOfRange));
         assert_eq!(flash.erase(end), Err(FlashError::OutOfRange));
-        // address + length would overflow a u32: must not wrap around
+        // address + length overflows u32
         assert_eq!(flash.read(u32::MAX - 3, &mut buf), Err(FlashError::OutOfRange));
     }
 
@@ -237,13 +230,13 @@ mod tests {
     fn powerCutDuringWriteLeavesHalf() {
         let mut flash = Mock::new(BASE);
         flash.powerCutAfter(1);
-        flash.write(BASE, &[1; 8]).unwrap(); // 1 allowed
+        flash.write(BASE, &[1; 8]).unwrap();
         assert_eq!(flash.write(BASE + 8, &[2; 32]), Err(FlashError::PowerCut));
 
         let mut buf = [0u8; 32];
-        flash.read(BASE + 8, &mut buf).unwrap(); // reads still work
-        assert_eq!(buf[..16], [2; 16]); // first 2 of 4 words written
-        assert_eq!(buf[16..], [ERASED; 16]); // rest never arrived
+        flash.read(BASE + 8, &mut buf).unwrap();
+        assert_eq!(buf[..16], [2; 16]);
+        assert_eq!(buf[16..], [ERASED; 16]);
     }
 
     #[test]
@@ -264,8 +257,8 @@ mod tests {
         flash.powerCutAfter(0);
         assert_eq!(flash.erase(BASE), Err(FlashError::PowerCut));
         flash.powerOn();
-        assert_eq!(readByte(&flash, BASE), ERASED); // first half erased
-        assert_eq!(readByte(&flash, BASE + 1016), 0); // second half not
+        assert_eq!(readByte(&flash, BASE), ERASED);
+        assert_eq!(readByte(&flash, BASE + 1016), 0);
     }
 
     #[test]
@@ -275,6 +268,6 @@ mod tests {
         let mut buf = [0u8; 8];
         flash.read(BASE, &mut buf).unwrap();
         flash.read(BASE, &mut buf).unwrap();
-        flash.write(BASE, &[0; 8]).unwrap(); // still allowed
+        flash.write(BASE, &[0; 8]).unwrap();
     }
 }

@@ -1,24 +1,20 @@
-//! toybl-core's Flash trait on the FLASHCTL, bank 1 storage area only.
-//! Command sequence from TI's dl_flashctl.c. Bank 0 and NONMAIN are out of
-//! range; one sector group is unprotected per command; everything is read back.
-//! Reads use the uncorrected alias so a torn word reads as garbage (caught by
-//! the formats) instead of raising an ECC NMI and causing a boot loop.
-//! Bank 1 can be programmed while running from bank 0, so nothing runs from RAM.
+//! Flash trait on FLASHCTL (per TI's dl_flashctl.c), bank 1 storage only; writes are read back.
+//! Reads use the uncorrected alias so a torn word is garbage, not an ECC NMI boot loop.
 
 use crate::mmio::Reg;
 use toybl_core::flash::{Flash, FlashError, ERASED, SECTOR_SIZE, WORD_SIZE};
 use toybl_core::slots::SLOTS_BASE;
 
-/// 9 slots of 2 kB, then the floor log and the active log (2 sectors each).
-pub const STORAGE_START: u32 = SLOTS_BASE; // 0x20000, first sector of bank 1
+/// 9 x 2 kB slots, then floor log and active log (2 sectors each).
+pub const STORAGE_START: u32 = SLOTS_BASE;
 pub const STORAGE_END: u32 = 0x2_5800;
 
 const UNCORRECTED_ALIAS: u32 = 0x0040_0000;
 const SECTOR: u32 = SECTOR_SIZE as u32;
-const SECTORS_PER_BANK: u32 = 128; // 128 kB banks of 1 kB sectors
+const SECTORS_PER_BANK: u32 = 128;
 
 const FLASHCTL: usize = 0x400C_D000;
-// Registers (hw_flashctl.h), offsets from FLASHCTL.
+// hw_flashctl.h
 const CMDEXEC: usize = 0x1100;
 const CMDTYPE: usize = 0x1104;
 const CMDADDR: usize = 0x1120;
@@ -35,15 +31,14 @@ const COMMAND_ERASE: u32 = 0x2;
 const COMMAND_CLEAR_STATUS: u32 = 0x5;
 const SIZE_ONE_WORD: u32 = 0x00;
 const SIZE_SECTOR: u32 = 0x40;
-/// Program all 8 data bytes plus the hardware-generated ECC byte.
+/// 8 data bytes plus the hardware ECC byte.
 const BYTES_64_WITH_ECC: u32 = 0x1FF;
 const STAT_DONE: u32 = 0x1;
 const STAT_PASS: u32 = 0x2;
 const STAT_IN_PROGRESS: u32 = 0x4;
 const PROTECT_ALL: u32 = 0xFFFF_FFFF;
 
-// Storage fits in bank 1's first 32 sectors (CMDWEPROTB bits 0-3), so
-// unprotecting it can never unprotect the bootloader in bank 0.
+// Storage stays within CMDWEPROTB, so unprotecting it never exposes bank 0.
 const _: () = assert!((STORAGE_END - 1) / SECTOR % SECTORS_PER_BANK < 32);
 const _: () = assert!(STORAGE_START / SECTOR == SECTORS_PER_BANK);
 
@@ -62,7 +57,6 @@ fn reg(offset: usize) -> Reg {
     unsafe { Reg::at(FLASHCTL + offset) }
 }
 
-/// `length` bytes at `address` must lie inside the storage area.
 fn checkRange(address: u32, length: usize) -> Result<(), FlashError> {
     let end = u32::try_from(length)
         .ok()
@@ -83,14 +77,13 @@ fn isErased(address: u32, length: usize) -> bool {
     (address..address + length as u32).all(|a| rawByte(a) == ERASED)
 }
 
-/// Allow erase/program of the 8-sector group holding `address` (bank 1).
+/// Unprotect only the 8-sector group holding `address`.
 fn unprotect(address: u32) {
     let sectorInBank = (address / SECTOR) % SECTORS_PER_BANK;
     reg(CMDWEPROTA).write(PROTECT_ALL);
     reg(CMDWEPROTB).write(!(1 << (sectorInBank / 8)));
 }
 
-/// Run one flash command and wait for it. `data` is set for a program.
 fn runCommand(commandType: u32, address: u32, data: Option<[u32; 2]>) -> Result<(), FlashError> {
     // Clearing status also re-protects everything.
     reg(CMDTYPE).write(COMMAND_CLEAR_STATUS);
@@ -141,7 +134,7 @@ impl Flash for BankOneFlash {
         if !address.is_multiple_of(WORD_SIZE as u32) || !data.len().is_multiple_of(WORD_SIZE) {
             return Err(FlashError::Misaligned);
         }
-        // Refuse if any target byte isn't erased, like MockFlash (retireSlot relies on this).
+        // Like MockFlash; retireSlot relies on this.
         if !isErased(address, data.len()) {
             return Err(FlashError::NotErased);
         }
@@ -150,7 +143,6 @@ impl Flash for BankOneFlash {
             let high = u32::from_le_bytes([e, f, g, h]);
             runCommand(COMMAND_PROGRAM | SIZE_ONE_WORD, wordAddress, Some([low, high]))?;
         }
-        // Read back: a write that "passed" but stored something else is a failure.
         if !(address..).zip(data).all(|(a, &expected)| rawByte(a) == expected) {
             return Err(FlashError::CommandFailed);
         }

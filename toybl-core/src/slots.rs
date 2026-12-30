@@ -1,10 +1,7 @@
 //! The 9 image slots in flash bank 1. These only pick and fill slots;
 //! whether an image is trustworthy is toybl-verify's job.
 
-// Slot layout (2 kB = 2 sectors each):
-//   0    .. 1136  image
-//   1136 .. 1144  COMPLETE marker: written last, "this copy is whole"
-//   1144 .. 1152  RETIRED marker: written when a newer copy replaces it
+// Slot (2 sectors): image at 0, COMPLETE marker at 1136 (written last), RETIRED at 1144.
 
 use crate::flash::{Flash, FlashError, SECTOR_SIZE};
 use toybl_format::header::Header;
@@ -13,8 +10,8 @@ use toybl_format::{HEADER_SIZE, IMAGE_SIZE};
 pub const SLOTS_BASE: u32 = 0x2_0000;
 pub const SLOT_SIZE: usize = 2 * SECTOR_SIZE;
 pub const SLOT_COUNT: usize = 9;
-const COMPLETE_OFFSET: usize = IMAGE_SIZE; // 1136
-const RETIRED_OFFSET: usize = COMPLETE_OFFSET + 8; // 1144
+const COMPLETE_OFFSET: usize = IMAGE_SIZE;
+const RETIRED_OFFSET: usize = COMPLETE_OFFSET + 8;
 const COMPLETE_MARKER: [u8; 8] = *b"TBLDONE!";
 const RETIRED_MARKER: [u8; 8] = *b"TBLOLD!!";
 
@@ -79,8 +76,7 @@ pub fn slotState(flash: &impl Flash, slot: usize) -> Result<SlotState, SlotError
     }
 }
 
-/// The first slot that isn't Live, or None if all 9 are Live
-/// (can't happen with only 8 image IDs).
+/// First non-Live slot; None only if all 9 are Live (impossible with 8 image IDs).
 pub fn findSpareSlot(flash: &impl Flash) -> Result<Option<usize>, SlotError> {
     for slot in 0..SLOT_COUNT {
         if !matches!(slotState(flash, slot)?, SlotState::Live { .. }) {
@@ -90,8 +86,7 @@ pub fn findSpareSlot(flash: &impl Flash) -> Result<Option<usize>, SlotError> {
     Ok(None)
 }
 
-/// Erase, write, read back, then write COMPLETE last. A copy that doesn't
-/// read back exactly never gets the marker, so it stays Free.
+/// Erase, write, read back, then COMPLETE last; a bad copy never gets the marker.
 pub fn writeImage(flash: &mut impl Flash, slot: usize, image: &[u8; IMAGE_SIZE]) -> Result<(), SlotError> {
     let address = slotAddress(slot).ok_or(SlotError::InvalidSlot)?;
     if matches!(slotState(flash, slot)?, SlotState::Live { .. }) {
@@ -112,8 +107,8 @@ pub fn writeImage(flash: &mut impl Flash, slot: usize, image: &[u8; IMAGE_SIZE])
     Ok(())
 }
 
-/// Mark a slot as replaced with one 8-byte write. If an earlier cut left junk
-/// there, erase the second sector instead: COMPLETE goes, so the slot reads Free.
+/// Mark a slot replaced with one 8-byte write.
+/// If a cut left junk there, erase sector 2 instead so the slot reads Free.
 pub fn retireSlot(flash: &mut impl Flash, slot: usize) -> Result<(), SlotError> {
     let address = slotAddress(slot).ok_or(SlotError::InvalidSlot)?;
     match flash.write(address + RETIRED_OFFSET as u32, &RETIRED_MARKER) {
@@ -123,10 +118,10 @@ pub fn retireSlot(flash: &mut impl Flash, slot: usize) -> Result<(), SlotError> 
     Ok(())
 }
 
-/// Of all Live slots holding `imageId`, the one with the highest version.
-/// Two can exist if power was cut between completing a new copy and retiring the old.
+/// Live slot with the highest version of `imageId`.
+/// Two can exist if power was cut between completing the new copy and retiring the old.
 pub fn newestSlot(flash: &impl Flash, imageId: u32) -> Result<Option<usize>, SlotError> {
-    let mut newest: Option<(usize, u32)> = None; // (slot, version)
+    let mut newest: Option<(usize, u32)> = None;
     for slot in 0..SLOT_COUNT {
         if let SlotState::Live { imageId: id, version } = slotState(flash, slot)? {
             let isNewer = match newest {
@@ -149,7 +144,7 @@ mod tests {
 
     type Mock = MockFlash<{ SLOT_COUNT * SLOT_SIZE }>;
 
-    /// An image whose header parses. The rest is filler: slots don't verify.
+    /// Parseable header plus filler; slots don't verify.
     fn image(imageId: u32, version: u32, fill: u8) -> [u8; IMAGE_SIZE] {
         let mut image = [fill; IMAGE_SIZE];
         image[0..4].copy_from_slice(&MAGIC.to_le_bytes());
@@ -181,7 +176,7 @@ mod tests {
     fn slotAddressesAndLimits() {
         assert_eq!(slotAddress(0), Some(0x2_0000));
         assert_eq!(slotAddress(1), Some(0x2_0800));
-        assert_eq!(slotAddress(8), Some(0x2_4000)); // 9th slot is valid
+        assert_eq!(slotAddress(8), Some(0x2_4000));
         assert_eq!(slotAddress(9), None);
         assert_eq!(slotAddress(usize::MAX), None);
     }
@@ -207,7 +202,7 @@ mod tests {
 
     #[test]
     fn retiredSlotsGetReused() {
-        // 20 updates of one image: only possible if retired slots are reused.
+        // 20 updates only fit if retired slots are reused.
         let mut flash = Mock::new(SLOTS_BASE);
         for version in 1..=20 {
             update(&mut flash, &image(3, version, version as u8), 3).unwrap();
@@ -223,7 +218,7 @@ mod tests {
             update(&mut flash, &image(id, 1, id as u8), id).unwrap();
         }
         assert!(findSpareSlot(&flash).unwrap().is_some());
-        update(&mut flash, &image(5, 2, 0x55), 5).unwrap(); // updating still works
+        update(&mut flash, &image(5, 2, 0x55), 5).unwrap();
         for id in 0..8 {
             assert!(newestSlot(&flash, id).unwrap().is_some(), "image {id} lost");
         }
@@ -233,18 +228,17 @@ mod tests {
     fn newestPicksHighestVersionIncludingZero() {
         let mut flash = Mock::new(SLOTS_BASE);
         writeImage(&mut flash, 4, &image(3, 0, 0)).unwrap();
-        assert_eq!(newestSlot(&flash, 3), Ok(Some(4))); // version 0 is still an image
+        assert_eq!(newestSlot(&flash, 3), Ok(Some(4)));
         writeImage(&mut flash, 2, &image(3, 7, 7)).unwrap();
         writeImage(&mut flash, 6, &image(3, 5, 5)).unwrap();
-        writeImage(&mut flash, 1, &image(4, 9, 9)).unwrap(); // different image ID
+        writeImage(&mut flash, 1, &image(4, 9, 9)).unwrap();
         assert_eq!(newestSlot(&flash, 3), Ok(Some(2)));
         assert_eq!(newestSlot(&flash, 1), Ok(None));
     }
 
     #[test]
     fn powerCutAtEveryStepNeverLosesTheImage() {
-        // Cut the power at every single erase/write of an update. Afterwards
-        // there must always be a complete copy: the old one or the new one.
+        // Every cut must leave the old or the new copy complete.
         let old = image(3, 1, 0x11);
         let new = image(3, 2, 0x22);
         let mut cuts = 0;
@@ -262,11 +256,10 @@ mod tests {
             assert!(survivor == old || survivor == new, "cut after {n}: half-written image chosen");
             if finished {
                 assert_eq!(survivor, new);
-                break; // the update had fewer steps than n: every cut point tested
+                break;
             }
             cuts += 1;
 
-            // And the next update after a cut still works.
             update(&mut flash, &image(3, 3, 0x33), 3).unwrap();
             let slot = newestSlot(&flash, 3).unwrap().unwrap();
             assert_eq!(readImage(&flash, slot), image(3, 3, 0x33));
@@ -287,7 +280,6 @@ mod tests {
 
     #[test]
     fn completeMarkerOnlyAfterReadBack() {
-        // Cut right after the image write: no marker, so the slot is Free.
         let mut flash = Mock::new(SLOTS_BASE);
         flash.powerCutAfter(3); // erase, erase, image write; cut on the marker
         assert!(writeImage(&mut flash, 0, &image(3, 1, 0xAA)).is_err());

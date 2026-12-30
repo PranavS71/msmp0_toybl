@@ -1,5 +1,4 @@
-//! Sending frames to the board and reading its replies, over anything that
-//! reads and writes bytes: the real serial port, or a fake in tests.
+//! Frame send/receive over any Read/Write: the serial port, or a fake in tests.
 
 use std::io::{Read, Write};
 use toybl_format::protocol::{
@@ -8,11 +7,9 @@ use toybl_format::protocol::{
 
 #[derive(Debug)]
 pub enum LinkError {
-    /// The port failed, or the board didn't answer in time.
     Io(std::io::Error),
-    /// The reply frame was garbled.
     Frame(FrameError),
-    /// A well-formed reply, but not what this command expects.
+    /// Well-formed, but not what this command expects.
     UnexpectedReply,
 }
 
@@ -41,7 +38,6 @@ impl From<FrameError> for LinkError {
     }
 }
 
-/// Encode one frame and write all of it.
 pub fn sendFrame(port: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), LinkError> {
     let mut frame = [0u8; MAX_FRAME];
     let length = encodeFrame(kind, payload, &mut frame)?;
@@ -50,11 +46,10 @@ pub fn sendFrame(port: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), 
     Ok(())
 }
 
-/// Read one reply frame; its payload goes into `payload`.
 pub fn readReply(port: &mut impl Read, payload: &mut [u8; MAX_PAYLOAD]) -> Result<(Status, usize), LinkError> {
     let mut header = [0u8; FRAME_HEADER_SIZE];
     port.read_exact(&mut header)?;
-    // The length is checked before any payload byte is read: never trust the other end.
+    // Length checked before reading any payload: never trust the other end.
     let (status, length) = parseStatusHeader(&header)?;
     port.read_exact(&mut payload[..length])?;
     let mut crc = [0u8; CRC_SIZE];
@@ -112,7 +107,6 @@ mod tests {
 
     #[test]
     fn readReplyRefusesAHugeLengthBeforeReadingIt() {
-        // Header claims 65535 bytes: refused from the 4 header bytes alone.
         let bytes = [0xA5, b'K', 0xFF, 0xFF];
         let mut payload = [0u8; MAX_PAYLOAD];
         let result = readReply(&mut &bytes[..], &mut payload);

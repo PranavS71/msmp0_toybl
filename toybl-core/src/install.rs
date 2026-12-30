@@ -1,7 +1,6 @@
-//! Installing an uploaded image, and repairing an install that a power cut
-//! interrupted. Order: write the new copy, raise the floor, retire old copies.
-//! A cut at any step leaves the old or the new copy bootable, never neither;
-//! repair() finishes the job (floor first) before the next install.
+//! Install an uploaded image, and repair an install a power cut interrupted.
+//! Order: write new copy, raise floor, retire old copies.
+//! A cut at any step leaves old or new bootable; repair() finishes it, floor first.
 
 use crate::flash::Flash;
 use crate::records::{raiseFloor, readFloor};
@@ -20,7 +19,6 @@ pub enum InstallError {
     FlashFailed,
 }
 
-/// What the host is told when an install fails.
 impl From<InstallError> for Status {
     fn from(error: InstallError) -> Self {
         match error {
@@ -33,8 +31,7 @@ impl From<InstallError> for Status {
     }
 }
 
-/// Verify and store an uploaded image. `verify(image, minVersion)` does the
-/// full crypto check (the board passes a hardened one, tests a plain one).
+/// Verify and store an uploaded image; `verify` is the full crypto check (hardened on the board).
 pub fn installImage(
     flash: &mut impl Flash,
     image: &[u8; IMAGE_SIZE],
@@ -60,8 +57,7 @@ pub fn installImage(
     Ok(header)
 }
 
-/// Retire every Live copy of `imageId` except the one in slot `keep`.
-/// Used after an install (keep = the new copy) and by repair (keep = newest).
+/// Retire every Live copy of `imageId` except slot `keep`.
 fn retireOthers(flash: &mut impl Flash, imageId: u32, keep: usize) -> Result<(), SlotError> {
     for slot in 0..SLOT_COUNT {
         if slot == keep {
@@ -92,7 +88,6 @@ pub fn repair(flash: &mut impl Flash) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// How many Live copies of `imageId` exist.
 #[cfg(test)]
 fn countLive(flash: &impl Flash, imageId: u32) -> Result<usize, SlotError> {
     let mut liveCount = 0;
@@ -168,7 +163,7 @@ pub(crate) mod tests {
         image[100] ^= 1; // inside the encrypted code
         assert_eq!(install(&mut flash, &image), Err(InstallError::Rejected));
         assert_eq!(newestSlot(&flash, 3), Ok(None));
-        assert_eq!(readFloor(&flash, 3), Ok(0)); // floor untouched
+        assert_eq!(readFloor(&flash, 3), Ok(0));
     }
 
     #[test]
@@ -219,8 +214,7 @@ pub(crate) mod tests {
                 finishedCleanly = true;
             }
 
-            // Right after the cut: some whole copy (old or new) is the newest,
-            // and it's at or above the floor, so it can still boot.
+            // Newest must be a whole copy at or above the floor, so it still boots.
             let slot = newestSlot(&flash, 3).unwrap().expect("image lost");
             let stored = readSlot(&flash, slot);
             assert!(stored == old || stored == new, "cut {cut}: torn image chosen");
@@ -229,8 +223,7 @@ pub(crate) mod tests {
             };
             assert!(version >= readFloor(&flash, 3).unwrap(), "cut {cut}: newest below floor");
 
-            // The next command repairs: one copy left, and if the new copy
-            // won, the old version can never come back.
+            // After repair: one copy; if new won, old can never come back.
             repair(&mut flash).unwrap();
             assert_eq!(countLive(&flash, 3), Ok(1), "cut {cut}");
             if stored == new {
@@ -243,8 +236,7 @@ pub(crate) mod tests {
             }
 
             if finishedCleanly {
-                // Both outcomes must have happened, or the cuts missed the
-                // interesting moments. (The clean run counts as one newWon.)
+                // Both outcomes must occur; the clean run counts as one newWon.
                 assert!(oldSurvived > 0 && newWon > 1, "old {oldSurvived}, new {newWon}");
                 return;
             }

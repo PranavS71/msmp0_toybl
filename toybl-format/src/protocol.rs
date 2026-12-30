@@ -1,14 +1,5 @@
-//! The UART protocol between host-tool and the bootloader.
-//!
-//! Every message, in both directions, is one frame:
-//!   byte 0       SYNC (0xA5)
-//!   byte 1       kind: a Command (host -> board) or a Status (board -> host)
-//!   bytes 2-3    payload length, u16 little-endian
-//!   bytes 4..    payload
-//!   last 2       CRC-16 of everything before it, little-endian
-//!
-//! The length is checked against the command before the payload is read.
-//! The CRC only catches line noise; anyone can compute it, so it is not security.
+//! UART frames between host-tool and bootloader: SYNC 0xA5 | kind | len u16 LE | payload | CRC-16 LE.
+//! Length is checked against the command before any payload is read; the CRC catches noise, not attackers.
 //! No Status is 0x00 or 0xFF, the bytes a dead or floating line reads as.
 
 use crate::{IMAGE_SIZE, MAX_IMAGES};
@@ -23,7 +14,7 @@ pub const MAX_FRAME: usize = FRAME_HEADER_SIZE + MAX_PAYLOAD + CRC_SIZE;
 /// List reply: for each of the 8 images, 1 byte present (0/1) + u32 version.
 pub const LIST_ENTRY_SIZE: usize = 5;
 pub const LIST_PAYLOAD_SIZE: usize = MAX_IMAGES as usize * LIST_ENTRY_SIZE; // 40
-/// Ping reply: "TYBL" + FORMAT_VERSION (u16 LE), so the host knows it's talking to us.
+/// Ping reply: "TYBL" + FORMAT_VERSION (u16 LE).
 pub const PING_MAGIC: [u8; 4] = *b"TYBL";
 pub const PING_PAYLOAD_SIZE: usize = 6;
 
@@ -109,8 +100,7 @@ impl Status {
     }
 }
 
-/// CRC-16/CCITT-FALSE: poly 0x1021, start value 0xFFFF, no final XOR.
-/// `parts` are treated as one buffer joined together.
+/// CRC-16/CCITT-FALSE over `parts` joined as one buffer.
 pub fn crc16(parts: &[&[u8]]) -> u16 {
     let mut crc = 0xFFFFu16;
     for part in parts {
@@ -144,8 +134,7 @@ pub fn encodeFrame(kind: u8, payload: &[u8], out: &mut [u8; MAX_FRAME]) -> Resul
     Ok(end + CRC_SIZE)
 }
 
-/// Board side: check a request's first 4 bytes. Return the command and
-/// how many payload bytes to read next.
+/// Board side: check a request header; returns the command and payload length to read.
 pub fn parseCommandHeader(header: &[u8; FRAME_HEADER_SIZE]) -> Result<(Command, usize), FrameError> {
     if header[0] != SYNC {
         return Err(FrameError::BadSync);
@@ -167,8 +156,7 @@ pub fn parseStatusHeader(header: &[u8; FRAME_HEADER_SIZE]) -> Result<(Status, us
     let follow = header[1];
     let length = u16::from_le_bytes([header[2], header[3]]) as usize;
     let status = Status::fromByte(follow).ok_or(FrameError::UnknownKind)?;
-    // Replies carry different payloads (Ping 6, List 40, others 0), so
-    // only the upper bound can be checked here; the caller checks the rest.
+    // Reply length depends on context, so only the upper bound is checked here.
     if length > MAX_PAYLOAD {
         return Err(FrameError::BadLength);
     }
@@ -223,7 +211,6 @@ pub fn decodeList(payload: &[u8; LIST_PAYLOAD_SIZE]) -> [Option<u32>; MAX_IMAGES
 mod tests {
     use super::*;
 
-    /// Encode a frame, then split it back into header / payload / crc.
     fn roundTrip(kind: u8, payload: &[u8]) -> ([u8; 4], [u8; MAX_FRAME], usize) {
         let mut frame = [0u8; MAX_FRAME];
         let length = encodeFrame(kind, payload, &mut frame).unwrap();
@@ -232,7 +219,6 @@ mod tests {
 
     #[test]
     fn crcMatchesStandardCheckValue() {
-        // Published check value for CRC-16/CCITT-FALSE.
         assert_eq!(crc16(&[b"123456789"]), 0x29B1);
         assert_eq!(crc16(&[b"1234", b"56789"]), 0x29B1); // split doesn't matter
     }
@@ -258,7 +244,6 @@ mod tests {
 
     #[test]
     fn rejectsWrongLengthForCommand() {
-        // An upload one byte short or long, a run with no ID, a ping with junk.
         assert_eq!(parseCommandHeader(&[SYNC, b'U', 0x6F, 0x04]), Err(FrameError::BadLength)); // 1135
         assert_eq!(parseCommandHeader(&[SYNC, b'U', 0x71, 0x04]), Err(FrameError::BadLength)); // 1137
         assert_eq!(parseCommandHeader(&[SYNC, b'R', 0, 0]), Err(FrameError::BadLength));

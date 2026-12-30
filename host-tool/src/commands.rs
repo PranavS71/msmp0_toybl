@@ -1,8 +1,5 @@
-//! The host side of each command: send one request, read one reply, and
-//! turn it into something main can print.
-//!
-//! Replies are checked strictly because during an attack the other end of
-//! the cable may not be our board.
+//! Host side of each command: one request, one reply, decoded for main.
+//! Replies are checked strictly: during an attack the other end may not be our board.
 
 use crate::link::{readReply, sendFrame, LinkError};
 use std::io::{Read, Write};
@@ -11,7 +8,7 @@ use toybl_format::protocol::{
 };
 use toybl_format::{IMAGE_SIZE, MAX_IMAGES};
 
-/// Send one command, read its reply. The buffer is MAX_PAYLOAD to fit any length the header may claim.
+/// `reply` is MAX_PAYLOAD to fit any length the header may claim.
 fn exchange(
     port: &mut (impl Read + Write),
     command: Command,
@@ -43,17 +40,15 @@ pub fn list(port: &mut (impl Read + Write)) -> Result<[Option<u32>; MAX_IMAGES a
     Ok(decodeList(listBytes))
 }
 
-/// Returns the board's verdict on the image.
 pub fn upload(port: &mut (impl Read + Write), image: &[u8; IMAGE_SIZE]) -> Result<Status, LinkError> {
     verdict(port, Command::Upload, image)
 }
 
-/// Returns Ok if the image is now running, else why not.
 pub fn run(port: &mut (impl Read + Write), imageId: u8) -> Result<Status, LinkError> {
     verdict(port, Command::Run, &[imageId])
 }
 
-/// Upload and Run: any status is a real answer, but the reply carries no payload.
+/// Upload/Run: any status is an answer, but the reply must have no payload.
 fn verdict(port: &mut (impl Read + Write), command: Command, request: &[u8]) -> Result<Status, LinkError> {
     let mut reply = [0u8; MAX_PAYLOAD];
     let (status, length) = exchange(port, command, request, &mut reply)?;

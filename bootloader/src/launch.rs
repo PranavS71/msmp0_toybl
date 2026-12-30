@@ -1,11 +1,8 @@
-//! Hand the CPU to a verified image, unprivileged on PSP, confined by the MPU.
-//! With PRIVDEFENA the bootloader keeps the full map; the image reaches only:
+//! Run a verified image unprivileged on PSP; the MPU limits it to:
 //!   0  image code   0x20206000  1 KB  read + execute
 //!   1  image stack  0x20207000  4 KB  read + write, XN
 //!   2  GPIOA+GPIOB  0x400A0000 16 KB  read + write, XN
 //!   3  UART0        0x40108000  8 KB  read + write, XN
-//! Flash (keys, other images), bootloader RAM, FLASHCTL, SYSCTL, TRNG, MPU: unreachable.
-//! Privilege is dropped via SVC + exception return (see SVCall).
 
 use crate::mmio::Reg;
 use core::hint::black_box;
@@ -18,30 +15,30 @@ pub const IMAGE_CODE: usize = 0x2020_6000;
 pub const IMAGE_STACK: usize = 0x2020_7000;
 pub const IMAGE_STACK_SIZE: usize = 4 * 1024;
 const IMAGE_STACK_TOP: usize = IMAGE_STACK + IMAGE_STACK_SIZE;
-const GPIO_BLOCK: usize = crate::board::GPIOA; // GPIOA + GPIOB
+const GPIO_BLOCK: usize = crate::board::GPIOA;
 const UART_BLOCK: usize = crate::uart::UART0;
 
-// ARMv6-M MPU registers (Cortex-M0+ Technical Reference Manual).
+// Cortex-M0+ TRM
 const MPU_CTRL: usize = 0xE000_ED94;
 const MPU_RBAR: usize = 0xE000_ED9C;
 const MPU_RASR: usize = 0xE000_EDA0;
 const CTRL_ENABLE: u32 = 1 << 0;
-const CTRL_PRIVDEFENA: u32 = 1 << 2; // privileged code keeps the default map
-const RBAR_VALID: u32 = 1 << 4; // "also select region number bits 3:0"
+const CTRL_PRIVDEFENA: u32 = 1 << 2;
+const RBAR_VALID: u32 = 1 << 4;
 
 const RASR_ENABLE: u32 = 1;
 const fn rasrSize(bytes: usize) -> u32 {
     // Region size is 2^(SIZE+1) bytes.
     (bytes.trailing_zeros() - 1) << 1
 }
-const XN: u32 = 1 << 28; // execute never
-const AP_READ_ONLY: u32 = 0b110 << 24; // privileged RO, unprivileged RO
-const AP_FULL: u32 = 0b011 << 24; // privileged RW, unprivileged RW
+const XN: u32 = 1 << 28;
+const AP_READ_ONLY: u32 = 0b110 << 24;
+const AP_FULL: u32 = 0b011 << 24;
 const SHAREABLE: u32 = 1 << 18;
 const CACHEABLE: u32 = 1 << 17;
 const BUFFERABLE: u32 = 1 << 16;
-const NORMAL_MEMORY: u32 = SHAREABLE | CACHEABLE; // SRAM
-const DEVICE_MEMORY: u32 = SHAREABLE | BUFFERABLE; // peripherals
+const NORMAL_MEMORY: u32 = SHAREABLE | CACHEABLE;
+const DEVICE_MEMORY: u32 = SHAREABLE | BUFFERABLE;
 
 struct Region {
     base: usize,
@@ -66,7 +63,6 @@ fn reg(address: usize) -> Reg {
 }
 
 /// The image's code area, for verify to decrypt into.
-///
 /// # Safety
 /// Don't hold two of these at once.
 pub unsafe fn imageCode() -> &'static mut [u8; CODE_SIZE] {
@@ -89,10 +85,9 @@ pub fn wipeImageRam() {
 
 /// Jump into the verified image. Never returns.
 pub fn launch(entryOffset: u16, seal: u32) -> ! {
-    // Branch-free from the seal (toybl-verify infective.rs).
     let entry = infectiveEntry(IMAGE_CODE as u32, entryOffset, seal);
     let entryOffset = usize::from(entryOffset);
-    // Second, independent check; black_box stops the compiler dropping it.
+    // Independent second check; black_box keeps the compiler from dropping it.
     if black_box(entryOffset) >= CODE_SIZE || black_box(entryOffset) % 2 != 0 {
         crate::fatal();
     }
@@ -108,11 +103,10 @@ pub fn launch(entryOffset: u16, seal: u32) -> ! {
     cortex_m::asm::dsb();
     cortex_m::asm::isb();
 
-    // Writing CONTROL here would fault on the next fetch from bootloader
-    // flash, so drop privilege by exception-returning into a fake frame.
+    // Writing CONTROL here would fault on the next bootloader fetch; use a fake exception frame.
     let frame = IMAGE_STACK_TOP - FRAME_WORDS * 4;
     for (index, value) in [0, 0, 0, 0, 0, 0, entry, XPSR_THUMB].into_iter().enumerate() {
-        // r0, r1, r2, r3, r12, lr (0: a returning image faults), pc, xPSR
+        // r0-r3, r12, lr (0: returning faults), pc, xPSR
         // SAFETY: inside the image stack, which no Rust variable uses.
         unsafe { core::ptr::write_volatile((frame + 4 * index) as *mut u32, value) };
     }
@@ -128,9 +122,7 @@ const EXC_RETURN_THREAD_PSP: u32 = 0xFFFF_FFFD;
 /// Set only by launch(), so an image calling `svc` itself gets a reset.
 static LAUNCH_ARMED: AtomicBool = AtomicBool::new(false);
 
-/// Second half of launch(), in handler mode (still privileged): set nPRIV,
-/// zero r4-r11, and exception-return to thread mode on PSP. The hardware pops
-/// the frame and starts at the entry point, already unprivileged.
+/// Second half of launch(): set nPRIV, zero r4-r11, exception-return to thread mode on PSP.
 #[exception]
 unsafe fn SVCall() {
     if !LAUNCH_ARMED.load(Ordering::SeqCst) {

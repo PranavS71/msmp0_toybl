@@ -1,16 +1,14 @@
-//! UART0 on PA10 (TX) / PA11 (RX), the XDS110 back-channel, 115200 8N1.
-//! Setup follows TI's uart_rw_multibyte_fifo_poll example.
-//!
+//! UART0 on PA10/PA11 (XDS110 back-channel), 115200 8N1, per TI's uart_rw_multibyte_fifo_poll.
 //! Polled, no interrupts: no extra code path for a glitch to land in.
 
 use crate::mmio::{pincm, powerUp, Reg, PINCM_CONNECTED, PINCM_INPUT_ENABLE};
 
 pub const UART0: usize = 0x4010_8000;
-const TX_PINCM: usize = 25; // PA10
-const RX_PINCM: usize = 26; // PA11
-const PIN_FUNCTION_UART0: u32 = 0x2; // IOMUX_PINCM25_PF_UART0_TX / PINCM26_PF_UART0_RX
+const TX_PINCM: usize = 25;
+const RX_PINCM: usize = 26;
+const PIN_FUNCTION_UART0: u32 = 0x2;
 
-// Registers (hw_uart.h), offsets from UART0.
+// hw_uart.h
 const CLKDIV: usize = 0x1000;
 const CLKSEL: usize = 0x1008;
 const CTL0: usize = 0x1100;
@@ -26,29 +24,24 @@ const CTL0_ENABLE: u32 = 0x1;
 const CTL0_RX_ENABLE: u32 = 0x8;
 const CTL0_TX_ENABLE: u32 = 0x10;
 const CTL0_FIFO_ENABLE: u32 = 0x2_0000;
-const LCRH_8_BITS: u32 = 0x30; // 8 data bits, no parity, 1 stop bit
+const LCRH_8_BITS: u32 = 0x30;
 const STAT_BUSY: u32 = 0x01;
 const STAT_RX_EMPTY: u32 = 0x04;
 const STAT_TX_FULL: u32 = 0x80;
 const RXDATA_BYTE: u32 = 0xFF;
-/// Framing, parity, break or overrun error on the received byte.
 const RXDATA_ERRORS: u32 = 0x0F00;
 
-/// 115200 baud from the 32 MHz bus clock with 16x oversampling:
-/// 32e6 / (16 * 115200) = 17.361 -> integer 17, fraction 0.361 * 64 = 23.
+/// 32e6 / (16 * 115200) = 17.361 -> 17 + 0.361 * 64 = 23.
 const BAUD_INTEGER: u32 = 17;
 const BAUD_FRACTION: u32 = 23;
 
-/// ~100 ms per byte mid-frame: far above one byte time (87 us), short enough
-/// that a half-sent frame doesn't wedge the bootloader.
+/// ~100 ms per byte, so a half-sent frame doesn't wedge the bootloader.
 const BYTE_TIMEOUT_SPINS: u32 = 400_000;
-/// Quiet time that ends the drain of a bad frame.
 const IDLE_SPINS: u32 = 80_000;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum UartError {
     Timeout,
-    /// The byte arrived damaged (framing/parity/overrun).
     LineError,
 }
 
@@ -64,13 +57,12 @@ impl Uart {
         pincm(RX_PINCM).write(PINCM_CONNECTED | PINCM_INPUT_ENABLE | PIN_FUNCTION_UART0);
 
         reg(CLKSEL).write(CLKSEL_BUSCLK);
-        reg(CLKDIV).write(0); // divide by 1
-        reg(CTL0).write(0); // disabled while configuring
+        reg(CLKDIV).write(0);
+        reg(CTL0).write(0);
         reg(LCRH).write(LCRH_8_BITS);
         reg(IBRD).write(BAUD_INTEGER);
         reg(FBRD).write(BAUD_FRACTION);
-        // The baud divisor only takes effect after a write to LCRH
-        // (TI's DL_UART_setBaudRateDivisor does the same).
+        // Baud divisor only takes effect after an LCRH write.
         reg(LCRH).write(LCRH_8_BITS);
         reg(CTL0).write(CTL0_ENABLE | CTL0_RX_ENABLE | CTL0_TX_ENABLE | CTL0_FIFO_ENABLE);
         Uart { _private: () }
@@ -87,12 +79,12 @@ impl Uart {
         }
     }
 
-    /// Wait until every byte has left the pin, so a launch doesn't cut the reply.
+    /// So a launch doesn't cut off the reply.
     pub fn flush(&mut self) {
         while reg(STAT).read() & STAT_BUSY != 0 {}
     }
 
-    /// Next byte. `timeoutSpins` None waits forever; Some(n) gives up after n polls.
+    /// `None` waits forever.
     pub fn readByte(&mut self, timeoutSpins: Option<u32>) -> Result<u8, UartError> {
         let mut spins = 0u32;
         while reg(STAT).read() & STAT_RX_EMPTY != 0 {
@@ -110,7 +102,6 @@ impl Uart {
         Ok((data & RXDATA_BYTE) as u8)
     }
 
-    /// Fill `buf` completely, each byte within the timeout.
     pub fn readExact(&mut self, buf: &mut [u8]) -> Result<(), UartError> {
         for byte in buf.iter_mut() {
             *byte = self.readByte(Some(BYTE_TIMEOUT_SPINS))?;
@@ -118,7 +109,7 @@ impl Uart {
         Ok(())
     }
 
-    /// Discard bytes until the line is quiet, so a bad frame's tail isn't read as a new one.
+    /// So a bad frame's tail isn't read as a new frame.
     pub fn drainUntilIdle(&mut self) {
         while self.readByte(Some(IDLE_SPINS)) != Err(UartError::Timeout) {}
     }

@@ -1,17 +1,12 @@
-//! Infective jump: the entry address is computed from the verification seal
-//! with no branch to skip. A wrong seal or bad offset gives an address the
-//! unprivileged image can't execute, so the CPU faults instead of running it.
-//!
-//! launch.rs keeps an explicit `if` too: a glitch that skips the `if` still
-//! meets a poisoned address, and one that corrupts this arithmetic still
-//! meets the `if`. Beating both takes two glitches in one boot.
+//! Infective jump: entry address computed branch-free from the seal; a bad seal or
+//! offset yields a non-executable address, so the CPU faults. launch.rs keeps an
+//! explicit `if` too, so beating both takes two glitches in one boot.
 
 use crate::harden::SEAL_OK;
 use crate::secure::isNonzero;
 use toybl_format::CODE_SIZE;
 
-/// codeBase + entryOffset if the seal and offset are good, else an
-/// address outside the code area. Arithmetic only, no comparisons.
+/// codeBase + entryOffset if seal and offset are good, else an address outside the code area.
 pub fn infectiveEntry(codeBase: u32, entryOffset: u16, seal: u32) -> u32 {
     let offset = u32::from(entryOffset);
     let sealBad = isNonzero(seal ^ SEAL_OK);
@@ -51,7 +46,6 @@ mod tests {
 
     #[test]
     fn skippedOrRepeatedStagesLeaveTheCode() {
-        // What a glitch that skips or repeats one stage leaves in the counter.
         for stage in [STAGE_FIRST_RUN, STAGE_SECOND_RUN, STAGE_RESULTS_AGREE, STAGE_CODE_AGREES] {
             for seal in [SEAL_OK.wrapping_sub(stage), SEAL_OK.wrapping_add(stage)] {
                 let entry = infectiveEntry(BASE, 0x10, seal);

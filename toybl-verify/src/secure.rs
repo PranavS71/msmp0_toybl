@@ -1,5 +1,4 @@
-//! Glitch-resistant booleans. A `bool` turns true with one flipped bit; here
-//! true and false differ in all 32 bits, and any other value counts as false.
+//! Glitch-resistant booleans: TRUE and FALSE differ in all 32 bits; any other value is false.
 
 use core::hint::black_box;
 
@@ -10,12 +9,12 @@ impl SecureBool {
     pub const TRUE: SecureBool = SecureBool(0x3CA5_965A);
     pub const FALSE: SecureBool = SecureBool(!0x3CA5_965A);
 
-    /// TRUE if x == 0, without a branch: -(0 or 1) is 0 or all-ones.
+    /// TRUE if x == 0, branch-free.
     pub fn isZero(x: u32) -> SecureBool {
         SecureBool(Self::TRUE.0 ^ isNonzero(x).wrapping_neg())
     }
 
-    /// Only the exact TRUE pattern counts. black_box keeps the full compare.
+    /// Only the exact TRUE pattern counts; black_box keeps the full compare.
     pub fn isTrue(self) -> bool {
         black_box(self.0) == Self::TRUE.0
     }
@@ -26,7 +25,7 @@ impl SecureBool {
     }
 }
 
-/// 1 if x != 0, else 0: for any nonzero x, x or -x has the top bit set.
+/// 1 if x != 0, else 0, branch-free.
 pub fn isNonzero(x: u32) -> u32 {
     (x | x.wrapping_neg()) >> 31
 }

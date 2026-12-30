@@ -1,6 +1,4 @@
-//! Reads keys from ~/.toybl-keys and writes PUBLIC_KEY (derived from
-//! signing.key) and MASTER_KEY into OUT_DIR/keys.rs, so keys never enter git.
-//! The signing key never leaves this script, and no key byte is ever printed.
+//! Writes PUBLIC_KEY and MASTER_KEY from ~/.toybl-keys into OUT_DIR/keys.rs; never prints key bytes.
 //! target/ holds the master key: run `cargo clean` after the final flash.
 
 #![allow(non_snake_case)]
@@ -12,7 +10,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
-/// Read a key file that must be exactly N bytes, without a Vec.
+/// Exactly N bytes, without a Vec.
 fn readKey<const N: usize>(path: &Path) -> [u8; N] {
     let mut file = File::open(path).unwrap_or_else(|_| {
         panic!("can't open {}: run `host-tool keygen` first", path.display())
@@ -60,7 +58,7 @@ fn main() {
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600) // only you can read it, same as the key files
+        .mode(0o600)
         .open(outDir.join("keys.rs"))
         .expect("can't write keys.rs");
     writeArray(&mut out, "PUBLIC_KEY", &publicKey);

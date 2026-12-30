@@ -1,6 +1,5 @@
-@ ATTACK test image: reads bank 0, where the keys are.
-@ Pass: the read faults, HardFault resets, board is back in bootloader mode
-@ (LED on, `ping` answers). Fail: the LED blinks, isolation is BROKEN.
+@ ATTACK test image: reads bank 0 (keys). Pass: faults, back in bootloader mode.
+@ Fail: the LED blinks, isolation is BROKEN.
 
     .syntax unified
     .cpu cortex-m0plus
@@ -8,10 +7,10 @@
     .text
     .global _start
 _start:
-    movs  r0, #0                @ address 0x0: bank 0, bootloader + keys
+    movs  r0, #0
     ldr   r1, [r0]              @ must fault here
-    ldr   r0, =0x400A12B0       @ only reached if isolation failed:
-    movs  r1, #1                @ blink LED3 as a loud warning
+    ldr   r0, =0x400A12B0       @ only reached if isolation failed
+    movs  r1, #1
 toggle:
     str   r1, [r0]
     ldr   r2, =800000

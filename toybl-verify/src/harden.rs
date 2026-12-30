@@ -1,10 +1,6 @@
-//! Glitch hardening around verifyImage. Threat: one glitch skips one
-//! instruction, e.g. the "bad signature" branch.
-//!   - Verification runs twice, each after a random delay, so one glitch
-//!     corrupts at most one run and can't be repeated at the same spot.
-//!   - Both runs must agree on result, header and decrypted code.
-//!   - A flow counter proves every stage ran exactly once; its total is the
-//!     seal that the infective jump needs.
+//! Glitch hardening around verifyImage against single-instruction skips.
+//! Two runs after random delays must agree on result, header and code; a flow
+//! counter proves each stage ran once, and its total is the seal the infective jump needs.
 
 use crate::secure::SecureBool;
 use crate::{verifyImage, VerifyError};
@@ -13,8 +9,7 @@ use toybl_format::header::Header;
 use toybl_format::{CODE_SIZE, IMAGE_SIZE};
 use zeroize::Zeroize;
 
-// None is 0 or all-ones, so a skipped or repeated stage, or a cleared
-// register, gives the wrong total.
+// Not 0 or all-ones: a skipped/repeated stage or cleared register gives a wrong total.
 pub(crate) const STAGE_FIRST_RUN: u32 = 0x1F3A_C5E7;
 pub(crate) const STAGE_SECOND_RUN: u32 = 0x2C6B_9D41;
 pub(crate) const STAGE_RESULTS_AGREE: u32 = 0x5E82_37B9;
@@ -26,7 +21,7 @@ pub const SEAL_OK: u32 = STAGE_FIRST_RUN
     .wrapping_add(STAGE_RESULTS_AGREE)
     .wrapping_add(STAGE_CODE_AGREES);
 
-/// Sums the stages that ran. black_box stops the compiler folding it away.
+/// Sums the stages that ran; black_box stops the compiler folding it away.
 #[derive(Default)]
 pub struct FlowCounter(u32);
 
@@ -49,7 +44,6 @@ pub struct Verified {
 type Verifier<'a> = &'a dyn Fn(&[u8; IMAGE_SIZE], &[u8; 32], &[u8; 16], u32, &mut [u8; CODE_SIZE]) -> Result<Header, VerifyError>;
 
 /// verifyImage run twice and cross-checked; on any error `code` is wiped.
-/// `randomDelay` waits a TRNG-chosen time on the board.
 pub fn verifyHardened(
     image: &[u8; IMAGE_SIZE],
     publicKey: &[u8; 32],
@@ -91,7 +85,6 @@ fn crossChecked(
             flow.step(STAGE_RESULTS_AGREE);
             a
         }
-        // The same refusal twice: a genuinely bad image.
         (Err(a), Err(b)) if a == b => {
             code.zeroize();
             return Err(a);
@@ -106,7 +99,7 @@ fn crossChecked(
     let codesAgree = SecureBool::isZero(u32::from(codeDifference));
     flow.step(STAGE_CODE_AGREES ^ codesAgree.error());
 
-    // The same facts checked again in other forms, so one skip isn't enough.
+    // Same facts rechecked in other forms so one skip isn't enough.
     if !codesAgree.isTrue() || black_box(codeDifference) != 0 || flow.seal() != SEAL_OK {
         code.zeroize();
         return Err(VerifyError::FaultDetected);
@@ -114,7 +107,7 @@ fn crossChecked(
     Ok(Verified { header, seal: flow.seal() })
 }
 
-/// 0 only if identical. Constant time: reads every byte.
+/// 0 only if identical; constant time.
 fn difference(a: &[u8; CODE_SIZE], b: &[u8; CODE_SIZE]) -> u8 {
     a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y))
 }
@@ -142,8 +135,7 @@ mod tests {
         (result, code, delays)
     }
 
-    /// Runs crossChecked with a verifier that behaves normally except on
-    /// call number `glitchedCall` (0 or 1), where `glitch` decides the result.
+    /// crossChecked where call `glitchedCall` (0 or 1) returns `glitch` instead.
     fn runGlitched(
         image: &[u8; IMAGE_SIZE],
         glitchedCall: u32,
@@ -165,7 +157,6 @@ mod tests {
         (result, code)
     }
 
-    /// A glitch that makes a refused image look accepted.
     fn fakeAccept(code: &mut [u8; CODE_SIZE]) -> Result<Header, VerifyError> {
         *code = CODE;
         let good = makeImage(3, 5, &CODE);
@@ -201,8 +192,7 @@ mod tests {
 
     #[test]
     fn glitchedAcceptInEitherRunIsCaught() {
-        // A forged image: a glitch makes ONE run say Ok. The other run
-        // still refuses it, so it's caught, whichever run was hit.
+        // A glitch makes one run accept a forged image; the other run still refuses it.
         let mut forged = makeImage(3, 5, &CODE);
         forged[1100] ^= 1;
         for glitchedCall in 0..2 {
@@ -214,7 +204,6 @@ mod tests {
 
     #[test]
     fn glitchedRejectOfGoodImageIsReportedAsFault() {
-        // Refusing a good image isn't dangerous, but it IS a sign of an attack.
         let good = makeImage(3, 5, &CODE);
         let (result, _) = runGlitched(&good, 1, |_| Err(VerifyError::BadTag));
         assert_eq!(result, Err(VerifyError::FaultDetected));
@@ -222,7 +211,6 @@ mod tests {
 
     #[test]
     fn glitchedDecryptionIsCaught() {
-        // Both runs say Ok, but one decrypted byte differs.
         let good = makeImage(3, 5, &CODE);
         for glitchedCall in 0..2 {
             let (result, code) = runGlitched(&good, glitchedCall, |code| {

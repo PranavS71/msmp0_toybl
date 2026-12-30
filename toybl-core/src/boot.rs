@@ -1,9 +1,6 @@
-//! What to do at reset. Pure logic: the board supplies the reset cause and
-//! button state, then does the hardened verify and the jump. Rules:
-//!   power-on (incl. right after flashing)  -> bootloader mode
-//!   button held at reset                   -> bootloader mode
-//!   reset while an image was running       -> run that image again
-//!   anything unclear or broken             -> bootloader mode (fail safe)
+//! Reset decision; the board supplies cause and button, then verifies and jumps.
+//! Run only on a warm reset, button released, with a bootable active image.
+//! Anything else goes to bootloader mode (fail safe).
 
 use crate::flash::Flash;
 use crate::records::{readActive, readFloor, setActive};
@@ -11,8 +8,7 @@ use crate::slots::{newestSlot, slotState, SlotState};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ResetCause {
-    /// Power-on or brown-out. The board maps any cause it doesn't
-    /// recognise to this one too, because it leads to the safe choice.
+    /// Power-on or brown-out; unknown causes map here too (safe choice).
     PowerOn,
     /// Reset pin, or a software reset from the bootloader.
     Warm,
@@ -23,7 +19,7 @@ pub enum ResetCause {
 pub struct BootTarget {
     pub slot: usize,
     pub imageId: u32,
-    /// Pass this to the verifier: the image's version floor.
+    /// Version floor, passed to the verifier.
     pub minVersion: u32,
 }
 
@@ -34,8 +30,7 @@ pub enum BootAction {
     Run(BootTarget),
 }
 
-/// The newest copy of `imageId`, if it exists and isn't below its floor.
-/// Used at reset and by the Run command.
+/// Newest copy of `imageId`, if present and not below its floor.
 pub fn findBootable(flash: &impl Flash, imageId: u32) -> Option<BootTarget> {
     let slot = newestSlot(flash, imageId).ok()??;
     let floor = readFloor(flash, imageId).ok()?;
@@ -46,8 +41,6 @@ pub fn findBootable(flash: &impl Flash, imageId: u32) -> Option<BootTarget> {
 }
 
 pub fn bootDecision(flash: &mut impl Flash, cause: ResetCause, buttonHeld: bool) -> BootAction {
-    // The only way to Run: warm reset, button not held, an image was
-    // running, and it can still be found. Everything else falls through.
     if cause == ResetCause::Warm
         && !buttonHeld
         && let Ok(Some(imageId)) = readActive(flash)
@@ -55,8 +48,7 @@ pub fn bootDecision(flash: &mut impl Flash, cause: ResetCause, buttonHeld: bool)
     {
         return BootAction::Run(target);
     }
-    // Bootloader mode: forget the running image, so a plain reset from
-    // here stays in bootloader mode. If this write fails we still go there.
+    // Clear active so a plain reset stays here; a failed write still fails safe.
     let _ = setActive(flash, None);
     BootAction::BootloaderMode
 }
@@ -104,7 +96,7 @@ mod tests {
     fn buttonWinsAndBootloaderModeSticks() {
         let mut flash = running();
         assert_eq!(bootDecision(&mut flash, ResetCause::Warm, true), BootAction::BootloaderMode);
-        // Button released, reset again: we were in bootloader mode, so stay there.
+        // Released and reset again: stays in bootloader mode.
         assert_eq!(bootDecision(&mut flash, ResetCause::Warm, false), BootAction::BootloaderMode);
     }
 

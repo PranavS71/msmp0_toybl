@@ -1,8 +1,5 @@
-//! Image verification, shared by the bootloader and host-tool so the two
-//! can never disagree. Glitch hardening is in harden.rs.
-//!
-//! Known gap: ascon-aead 0.6.1 can't wipe its internal key copy without `std`.
-//! We wipe our own copies.
+//! Image verification shared by bootloader and host-tool so they can never disagree.
+//! Known gap: ascon-aead 0.6.1 can't wipe its internal key copy without `std`; ours are wiped.
 
 #![no_std]
 #![allow(non_snake_case)]
@@ -18,21 +15,18 @@ use toybl_format::header::{Header, ParseError};
 use toybl_format::{CODE_SIZE, HEADER_SIZE, IMAGE_SIZE, SIGNED_SIZE, TAG_SIZE};
 use zeroize::Zeroize;
 
-/// Why an image was rejected. Only the bootloader's UART code decides how
-/// much of this to tell the host; after the signature check it says REJECTED.
+/// Why an image was rejected; the UART layer reports only REJECTED after the signature check.
 #[derive(Debug, PartialEq, Eq)]
 pub enum VerifyError {
     BadFormat(ParseError),
     BadSignature,
     OldVersion,
     BadTag,
-    /// Only from harden.rs: the two verification runs disagreed, which a
-    /// bad image can't cause. Treat as an attack (count it, slow down).
+    /// The two hardened runs disagreed: a glitch, not a bad image. Treat as an attack.
     FaultDetected,
 }
 
-/// Master key -> this image's key: the Ascon tag of an empty message,
-/// with the image's nonce and "TYBL-KDF" + imageId as associated data.
+/// Per-image key: Ascon tag of an empty message, nonce from header, AD "TYBL-KDF" + imageId.
 pub fn deriveImageKey(masterKey: &[u8; 16], header: &[u8; HEADER_SIZE]) -> [u8; 16] {
     let cipher = AsconAead128::new(&AsconAead128Key::from(*masterKey));
     let nonce = AsconAead128Nonce::from(nonceOf(header));
@@ -62,8 +56,7 @@ pub fn verifyImage(
     let headerBytes: &[u8; HEADER_SIZE] = image[..HEADER_SIZE].try_into().unwrap();
     let header = Header::parse(headerBytes).map_err(VerifyError::BadFormat)?;
 
-    // Signature before decryption, so an attacker can't feed chosen
-    // ciphertexts to the cipher (DFA).
+    // Signature before decryption: no chosen ciphertexts reach the cipher (DFA).
     checkSignature(image, publicKey)?;
 
     if header.version < minVersion {
@@ -74,8 +67,7 @@ pub fn verifyImage(
     Ok(header)
 }
 
-/// Ed25519 over bytes 0-1071. verify_strict also rejects weak public keys
-/// and alternative encodings of the same signature.
+/// Ed25519 over bytes 0-1071; verify_strict also rejects weak keys and malleable signatures.
 fn checkSignature(image: &[u8; IMAGE_SIZE], publicKey: &[u8; 32]) -> Result<(), VerifyError> {
     let key = VerifyingKey::from_bytes(publicKey).map_err(|_| VerifyError::BadSignature)?;
     let signatureBytes: &[u8; 64] = image[SIGNED_SIZE..].try_into().unwrap();
@@ -84,7 +76,6 @@ fn checkSignature(image: &[u8; IMAGE_SIZE], publicKey: &[u8; 32]) -> Result<(), 
         .map_err(|_| VerifyError::BadSignature)
 }
 
-/// Copy the encrypted code into `code`, decrypt it in place, check the tag.
 fn decryptCode(
     image: &[u8; IMAGE_SIZE],
     masterKey: &[u8; 16],
@@ -118,8 +109,7 @@ fn nonceOf(header: &[u8; HEADER_SIZE]) -> [u8; 16] {
     header[16..32].try_into().unwrap()
 }
 
-/// TEST_ONLY keys and an image builder, behind the `test-support` feature.
-/// The bootloader never enables it, so these keys never reach the chip.
+/// TEST_ONLY keys and image builder; the bootloader never enables `test-support`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testSupport {
     use super::*;
@@ -199,8 +189,6 @@ mod tests {
 
     #[test]
     fn rejectsEveryChangedByte() {
-        // Flip one bit in every byte of the image, one at a time:
-        // every change must be rejected, and nothing decrypted may leak.
         let good = makeImage(5);
         for i in 0..IMAGE_SIZE {
             let mut bad = good;
@@ -220,7 +208,6 @@ mod tests {
 
     #[test]
     fn uploadOfSameVersionIsRejected() {
-        // Uploads pass floor + 1, so reinstalling the current version fails.
         let (result, _) = check(&makeImage(5), 5 + 1);
         assert_eq!(result, Err(VerifyError::OldVersion));
     }

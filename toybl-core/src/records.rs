@@ -1,22 +1,16 @@
-//! Values that must survive power cuts: each image's version floor (rollback
-//! protection) and the active image (so a reset returns to it). Each lives in
-//! an append-only log of 8-byte entries over two sectors; a change is one
-//! single-write entry. When a sector fills, current values are compacted into
-//! the other one.
+//! Power-cut-safe records: per-image version floors (rollback) and the active image.
+//! Append-only logs of 8-byte entries over two sectors; full sector compacts into the other.
+//! Invariant: every change is a single word write.
 
 // Sector: word 0 = header (generation), words 1..128 = entries, oldest first.
-// Entry:
-//   byte 0     kind       HEADER / FLOOR / ACTIVE / FAULTS
-//   byte 1     imageId    0-7, or NO_IMAGE for "no active image"
-//   bytes 2-5  value      u32 LE (version or generation)
-//   bytes 6-7  check      16-bit check of bytes 0-5: catches torn writes
+// Entry: kind, imageId, value (u32 LE), check (u16 of bytes 0-5, catches torn writes).
 
 use crate::flash::{Flash, FlashError, ERASED, SECTOR_SIZE, WORD_SIZE};
 
 /// Image IDs run from 0 to 7.
 pub const IMAGE_IDS: usize = 8;
 
-const WORDS_PER_SECTOR: usize = SECTOR_SIZE / WORD_SIZE; // 128
+const WORDS_PER_SECTOR: usize = SECTOR_SIZE / WORD_SIZE;
 const KIND_HEADER: u8 = b'H';
 const KIND_FLOOR: u8 = b'F';
 const KIND_ACTIVE: u8 = b'A';
@@ -32,8 +26,7 @@ pub struct RecordLog {
 
 /// Version floors: written rarely (on installs).
 pub const FLOOR_LOG: RecordLog = RecordLog { base: 0x2_4800 };
-/// Active image and fault count: written often, so they get their own log
-/// and its frequent compactions never touch the floors.
+/// Active image and fault count: written often, so compactions never touch floors.
 pub const ACTIVE_LOG: RecordLog = RecordLog { base: 0x2_5000 };
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -56,8 +49,7 @@ pub fn readFloor(flash: &impl Flash, imageId: u32) -> Result<u32, RecordError> {
     Ok(FLOOR_LOG.scan(flash)?.floors[id])
 }
 
-/// Raise the floor of `imageId` to `version`. Never lowers it: if `version`
-/// is not higher than the current floor, nothing is written.
+/// Raise the floor of `imageId` to `version`; never lowers it.
 pub fn raiseFloor(flash: &mut impl Flash, imageId: u32, version: u32) -> Result<(), RecordError> {
     let id = checkImageId(imageId)?;
     let state = FLOOR_LOG.scan(flash)?;
@@ -86,8 +78,7 @@ pub fn setFaults(flash: &mut impl Flash, count: u32) -> Result<(), RecordError> 
     ACTIVE_LOG.append(flash, state, encode(KIND_FAULTS, 0, count))
 }
 
-/// Record which image is running (or None). Skips the write if unchanged,
-/// to save flash wear.
+/// Record which image is running (or None); skips the write if unchanged.
 pub fn setActive(flash: &mut impl Flash, imageId: Option<u32>) -> Result<(), RecordError> {
     let idByte = match imageId {
         Some(imageId) => checkImageId(imageId)? as u8,
@@ -126,8 +117,7 @@ fn encode(kind: u8, imageId: u8, value: u32) -> [u8; WORD_SIZE] {
     word
 }
 
-/// None for erased words, torn entries and anything else that isn't a
-/// valid entry: those are skipped as if never written.
+/// None for erased, torn or invalid words; skipped as if never written.
 fn decode(word: &[u8; WORD_SIZE]) -> Option<Entry> {
     let check = u16::from_le_bytes([word[6], word[7]]);
     if check != checkOf(&word[..6]) {
@@ -144,8 +134,7 @@ fn decode(word: &[u8; WORD_SIZE]) -> Option<Entry> {
     })
 }
 
-/// Fletcher-16 of the first 6 bytes, mixed with a constant so that
-/// all-0x00 and all-0xFF words can never look valid.
+/// Fletcher-16, mixed so all-0x00 and all-0xFF words never look valid.
 fn checkOf(bytes: &[u8]) -> u16 {
     let (mut a, mut b) = (0u16, 0u16);
     for &byte in bytes {
@@ -200,8 +189,7 @@ impl RecordLog {
 
         for wordIndex in 0..WORDS_PER_SECTOR {
             let mut word = [0u8; WORD_SIZE];
-            // A word that can't be read (ECC error from a torn write on the
-            // real chip) counts as used but invalid, like any torn entry.
+            // Unreadable word (ECC error after a torn write) = used but invalid.
             let readOk = flash.read(self.wordAddress(sector, wordIndex), &mut word).is_ok();
             if readOk && word == [ERASED; WORD_SIZE] {
                 continue;
@@ -210,7 +198,7 @@ impl RecordLog {
                 scan.nextFree = wordIndex + 1;
             }
             let Some(entry) = readOk.then(|| decode(&word)).flatten() else {
-                continue; // torn or garbage
+                continue;
             };
 
             match (wordIndex, entry.kind) {
@@ -244,7 +232,6 @@ impl RecordLog {
             }
         }
 
-        // Current = the sector with a valid header and the higher generation.
         let current = match (sectors[0].generation, sectors[1].generation) {
             (Some(a), Some(b)) if b > a => Some(1),
             (Some(_), _) => Some(0),
@@ -260,8 +247,7 @@ impl RecordLog {
         })
     }
 
-    /// Add one entry to the current sector, compacting first if there's no
-    /// current sector yet or it's full.
+    /// Append one entry, compacting first if there is no current sector or it is full.
     fn append(
         &self,
         flash: &mut impl Flash,
@@ -278,7 +264,6 @@ impl RecordLog {
 
     /// Copy current values into the other sector, then erase the old one.
     /// Cut-safe: the old sector stays current until the new header is written.
-    /// Returns the new current sector and its next free word.
     fn compact(&self, flash: &mut impl Flash, state: &LogState) -> Result<(usize, usize), RecordError> {
         let (target, generation) = match state.current {
             Some((sector, generation, _)) => (1 - sector, generation + 1),
@@ -326,7 +311,6 @@ mod tests {
         Mock::new(FLOOR_LOG.base)
     }
 
-    /// How many entries the floor log's current sector holds.
     fn floorLogUsed(flash: &Mock) -> usize {
         FLOOR_LOG.scan(flash).unwrap().current.map_or(0, |(_, _, next)| next)
     }
@@ -346,7 +330,7 @@ mod tests {
         assert!(decode(&good).is_some());
         for byte in 0..WORD_SIZE {
             let mut bad = good;
-            bad[byte] ^= 0x10; // any single changed byte is caught
+            bad[byte] ^= 0x10;
             assert_eq!(decode(&bad), None, "byte {byte}");
         }
     }
@@ -356,12 +340,12 @@ mod tests {
         let mut flash = newFlash();
         raiseFloor(&mut flash, 3, 5).unwrap();
         assert_eq!(readFloor(&flash, 3), Ok(5));
-        raiseFloor(&mut flash, 3, 2).unwrap(); // lower: ignored
-        raiseFloor(&mut flash, 3, 5).unwrap(); // same: ignored
+        raiseFloor(&mut flash, 3, 2).unwrap();
+        raiseFloor(&mut flash, 3, 5).unwrap();
         assert_eq!(readFloor(&flash, 3), Ok(5));
         raiseFloor(&mut flash, 3, 9).unwrap();
         assert_eq!(readFloor(&flash, 3), Ok(9));
-        assert_eq!(readFloor(&flash, 4), Ok(0)); // other images untouched
+        assert_eq!(readFloor(&flash, 4), Ok(0));
     }
 
     #[test]
@@ -381,7 +365,7 @@ mod tests {
         assert_eq!(readActive(&flash), Ok(Some(6)));
         setActive(&mut flash, None).unwrap();
         assert_eq!(readActive(&flash), Ok(None));
-        assert_eq!(readFloor(&flash, 4), Ok(0)); // separate log from floors
+        assert_eq!(readFloor(&flash, 4), Ok(0));
     }
 
     #[test]
@@ -391,7 +375,7 @@ mod tests {
         setFaults(&mut flash, 3).unwrap();
         setActive(&mut flash, Some(2)).unwrap();
         assert_eq!(readFaults(&flash), Ok(3));
-        setFaults(&mut flash, 2).unwrap(); // unlike floors, may go down
+        setFaults(&mut flash, 2).unwrap();
         assert_eq!(readFaults(&flash), Ok(2));
         assert_eq!(readActive(&flash), Ok(Some(2)));
         setFaults(&mut flash, u32::MAX).unwrap();
@@ -415,11 +399,11 @@ mod tests {
     fn tornEntryIsSkipped() {
         let mut flash = newFlash();
         raiseFloor(&mut flash, 1, 3).unwrap();
-        // Garbage where the next entry would go, as if a write was torn.
+        // Garbage in the next slot, as if a write was torn.
         let next = floorLogUsed(&flash);
         flash.write(FLOOR_LOG.wordAddress(0, next), &[0x46, 1, 0xFF, 0xFF, 0xFF, 0x7F, 0, 0]).unwrap();
-        assert_eq!(readFloor(&flash, 1), Ok(3)); // garbage ignored
-        raiseFloor(&mut flash, 1, 4).unwrap(); // goes after the garbage
+        assert_eq!(readFloor(&flash, 1), Ok(3));
+        raiseFloor(&mut flash, 1, 4).unwrap();
         assert_eq!(readFloor(&flash, 1), Ok(4));
     }
 
@@ -427,7 +411,7 @@ mod tests {
     fn compactionKeepsEveryValue() {
         let mut flash = newFlash();
         let mut expected = [0u32; IMAGE_IDS];
-        // 400 raises: fills and compacts the floor log several times.
+        // Enough raises to compact the floor log several times.
         for step in 1..=400u32 {
             let id = (step % 8) as usize;
             expected[id] = step;
@@ -442,9 +426,7 @@ mod tests {
         assert!(generation > 1, "log never compacted");
     }
 
-    /// Cut the power at every erase/write of `change`, starting from `setup`.
-    /// After each cut, `check` must accept the state, and the log must still
-    /// accept a new value afterwards. Returns how many cut points there were.
+    /// Cut power at each erase/write of `change`; `check` must accept every state. Returns cut count.
     fn sweep(
         setup: impl Fn(&mut Mock),
         change: impl Fn(&mut Mock) -> Result<(), RecordError>,
@@ -495,7 +477,6 @@ mod tests {
             fillFloorLog,
             |flash| raiseFloor(flash, 3, 500),
             |flash| {
-                // Every floor keeps its value; image 3 is old or new.
                 let floor3 = readFloor(flash, 3).unwrap();
                 assert!(floor3 == 13 || floor3 == 500, "floor 3 became {floor3}");
                 for id in [1u32, 2, 4, 5, 6, 7] {
@@ -503,7 +484,6 @@ mod tests {
                 }
                 assert!(readFloor(flash, 0).unwrap() >= 100, "floor 0 went down");
 
-                // And the log still works afterwards.
                 let mut flash = flash.clone();
                 raiseFloor(&mut flash, 7, 600).unwrap();
                 assert_eq!(readFloor(&flash, 7), Ok(600));

@@ -1,5 +1,4 @@
-@ Test image: print a line over UART0 about once a second, forever.
-@ The bootloader left UART0 set up at 115200 baud.
+@ Test image: print a line over UART0 (set up by the bootloader) once a second.
 
     .syntax unified
     .cpu cortex-m0plus
@@ -7,21 +6,21 @@
     .text
     .global _start
 _start:
-    ldr   r0, =0x40108000       @ UART0 base
-    ldr   r5, =0x1108           @ STAT offset
-    ldr   r6, =0x1120           @ TXDATA offset
+    ldr   r0, =0x40108000       @ UART0
+    ldr   r5, =0x1108           @ STAT
+    ldr   r6, =0x1120           @ TXDATA
 again:
-    adr   r1, message           @ PC-relative: works at any address
+    adr   r1, message
 nextChar:
     ldrb  r2, [r1]
     cmp   r2, #0
     beq   pause
 txFull:
-    ldr   r3, [r0, r5]          @ STAT
-    movs  r4, #0x80             @ TXFF: transmit FIFO full
+    ldr   r3, [r0, r5]
+    movs  r4, #0x80             @ TXFF
     tst   r3, r4
     bne   txFull
-    str   r2, [r0, r6]          @ TXDATA
+    str   r2, [r0, r6]
     adds  r1, r1, #1
     b     nextChar
 pause:

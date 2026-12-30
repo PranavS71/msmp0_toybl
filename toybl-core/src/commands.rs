@@ -1,7 +1,5 @@
-//! The board's command handler: one request in, one reply out.
-//! The UART loop reads a frame, checks its CRC, calls handleCommand, sends the
-//! Reply, and jumps if the Reply says launch. Everything but the UART bytes
-//! and the jump lives here, so it's tested on the PC.
+//! Command handler: one request in, one reply out.
+//! Everything except UART framing and the jump lives here, so it is host-tested.
 
 use crate::boot::{findBootable, BootTarget};
 use crate::flash::Flash;
@@ -17,21 +15,19 @@ use toybl_verify::VerifyError;
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Reply {
     pub status: Status,
-    /// How many bytes of the reply buffer are the payload.
+    /// Payload bytes in the reply buffer.
     pub length: usize,
-    /// Run only: after sending the reply, launch this (already verified) image.
+    /// Run only: launch this verified image after sending the reply.
     pub launch: Option<BootTarget>,
 }
 
 impl Reply {
-    /// A status-only reply.
     fn just(status: Status) -> Self {
         Reply { status, length: 0, launch: None }
     }
 }
 
-/// `verify(image, minVersion)`: the board passes its hardened verify, which
-/// also decrypts the code into the image's RAM ready for launch.
+/// `verify` is the board's hardened verify; it also decrypts the code into RAM for launch.
 pub fn handleCommand(
     flash: &mut impl Flash,
     command: Command,
@@ -39,7 +35,6 @@ pub fn handleCommand(
     reply: &mut [u8; MAX_PAYLOAD],
     verify: impl FnOnce(&[u8; IMAGE_SIZE], u32) -> Result<Header, VerifyError>,
 ) -> Reply {
-    // The UART loop checks this too; checking again costs nothing.
     if payload.len() != command.payloadLength() {
         return Reply::just(Status::BadLength);
     }
@@ -59,7 +54,6 @@ pub fn handleCommand(
             Reply { status: Status::Ok, length: LIST_PAYLOAD_SIZE, launch: None }
         }
         Command::Upload => {
-            // Length was checked above, so this can't fail.
             let image: &[u8; IMAGE_SIZE] = payload.try_into().unwrap();
             match installImage(flash, image, verify) {
                 Ok(_) => Reply::just(Status::Ok),
@@ -81,11 +75,11 @@ pub fn handleCommand(
             if flash.read(address, &mut image).is_err() {
                 return Reply::just(Status::FlashFailed);
             }
-            // Verify again right before use: flash may have changed since upload.
+            // Re-verify right before use: flash may have changed since upload.
             match verify(&image, target.minVersion) {
-                // Cross-check: the signed header must name the image we were asked for.
+                // Signed header must name the requested image.
                 Ok(header) if header.imageId == imageId => {
-                    // Record before launching, so a warm reset returns to this image.
+                    // Record before launch so a warm reset returns here.
                     if setActive(flash, Some(imageId)).is_err() {
                         return Reply::just(Status::FlashFailed);
                     }
@@ -97,8 +91,7 @@ pub fn handleCommand(
     }
 }
 
-/// The version of the newest Live copy of `imageId`, or None if there isn't
-/// one (or flash can't be read; List is informational, so we don't fail it).
+/// Version of the newest Live copy; None if absent or unreadable (List is informational).
 fn newestVersion(flash: &impl Flash, imageId: u32) -> Option<u32> {
     let slot = newestSlot(flash, imageId).ok()??;
     match slotState(flash, slot) {
@@ -190,8 +183,7 @@ mod tests {
 
     #[test]
     fn runRefusesWhenVerifyFails() {
-        // The stored copy no longer verifies (say, flash damaged, or a glitch):
-        // no launch, and the active image isn't changed.
+        // Stored copy no longer verifies: no launch, active unchanged.
         let mut flash = newFlash();
         handle(&mut flash, Command::Upload, &makeImage(3, 5, &code(1)));
         let mut reply = [0u8; MAX_PAYLOAD];
