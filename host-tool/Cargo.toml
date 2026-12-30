@@ -12,7 +12,3 @@ toybl-format = { version = "0.1.0", path = "../toybl-format" }
 toybl-verify = { version = "0.1.0", path = "../toybl-verify" }
 zeroize = "1.9.2"
 
-[dev-dependencies]
-# For the fake board in tests: real handleCommand on a fake flash, TEST_ONLY keys.
-toybl-core = { path = "../toybl-core" }
-toybl-verify = { path = "../toybl-verify", features = ["test-support"] }

@@ -192,7 +192,6 @@ dependencies = [
  "ed25519-dalek",
  "getrandom",
  "serialport",
- "toybl-core",
  "toybl-format",
  "toybl-verify",
  "zeroize",

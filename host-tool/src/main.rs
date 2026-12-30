@@ -1,7 +1,5 @@
 #![allow(non_snake_case)]
 mod commands;
-#[cfg(test)]
-mod fakeBoard;
 mod link;
 mod sign;
 
