@@ -2,7 +2,7 @@
 
 toybl is a secure bootloader I wrote in Rust for the TI **MSPM0L2228** (Arm Cortex-M0+), running on the LP-MSPM0L2228 LaunchPad. Its job is simple to state: accept firmware images from a PC over UART, store up to eight of them in flash, and run one, but **only** if the image is genuine, unmodified, not an old version, and kept away from everything it shouldn't touch.
 
-I built it as practice for the eCTF "toy bootloader" task. It is written `no_std`, directly on the chip's registers (no HAL), and nothing in the project uses a heap: no `Vec`, `Box` or `String`, not even in the PC tool.
+It is written `no_std`, directly on the chip's registers (no HAL), and nothing in the project uses a heap: no `Vec`, `Box` or `String`.
 
 **What it does:**
 - Verifies every image with an **Ed25519 signature** and decrypts it with **Ascon-AEAD128**.
@@ -303,7 +303,3 @@ Everything above is implemented and tested on the LaunchPad:
 - 37 timed power cuts during updates without ever losing an image
 - old, replayed and tampered images refused
 - the glitch defences active without getting in the way of normal use
-
-Still to do:
-- a voltage-glitch campaign against the board with a ChipWhisperer Husky
-- permanently disabling the debug port and the ROM bootloader in the chip's NONMAIN configuration, kept for last because it can't be undone
